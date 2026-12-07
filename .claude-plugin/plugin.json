@@ -1,6 +1,6 @@
 {
   "name": "presidio-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Detect, mask, or block PII (including Taiwan National ID, ARC, UBN, phones) and secrets before they reach Claude using Microsoft Presidio.",
   "author": {
     "name": "Aiden"

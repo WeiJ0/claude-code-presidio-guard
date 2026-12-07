@@ -12,7 +12,7 @@
   - 使用者輸入的 prompt（`prompt.submit`）— 原地遮蔽或直接擋下
   - Slash command 參數（`command.run`）與 skill 展開內容（`skill.prompt`）
   - `@file` 檔案提及、IDE 開啟/選取檔案內容、nested memory 與 MCP 資源附件（`prompt.attachment`）
-  - 內建工具輸出：`Read`（文字檔）、`Bash`（`stdout` 與 `stderr`）、`Grep`、`WebFetch`（`tool.call`）
+  - 內建工具輸出：`Read`（文字檔、`.ipynb` notebook 儲存格與文字輸出、PDF `parts` 擷取文字）、`Bash`（`stdout` 與 `stderr`）、`Grep`、`WebFetch`（`tool.call`）
   - MCP 工具回傳（`tool.run`，以 `/^mcp__/` 比對）
 - **Presidio 內建 + 台灣格式與開發者金鑰自訂 Recognizer**：
   - Presidio 內建：`EMAIL_ADDRESS`、`PHONE_NUMBER`、`CREDIT_CARD`、`IP_ADDRESS`、`IBAN_CODE`、選用 `PERSON`
@@ -24,7 +24,7 @@
   - `PRIVATE_KEY`：PEM 私鑰區塊（預設模式為 `block` 直接擋下）
   - `ENV_SECRET`：`.env` 或設定檔中 `KEY=value` 形式的密碼/權杖（以 Shannon 熵值與佔位符過濾降低誤判）
 - **彈性政策設定**：可分實體指定 `mask`（換成 `<TW_NATIONAL_ID>` 等標記）或 `block`、自訂取代標記、設定信心門檻、設定精確值與 regex allowlist（放行專案測試假號碼），以及設定 Presidio 異常時要擋下（預設 `onError: "block"`，fail-closed）或放行（`"allow"`）。
-- **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。啟動暖機一次約 0.7 秒，之後單次掃描來回約 **6–15 ms**。
+- **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。每次 session 暖機約 0.67 秒（含啟動程序 wall 約 1.19 秒），暖機後短文字掃描來回約 **4–11 ms**。
 - **即時狀態指令**：在對話中輸入 `/presidio-status` 即可檢視目前設定、常駐 worker 狀態、遮蔽/阻擋次數與延遲統計。
 
 ## 運作流程
@@ -40,7 +40,7 @@
                  │  - tool.call / tool.run           │
                  └─────────────────┬─────────────────┘
                                    │ stdin/stdout JSON lines
-                                   │ ($.process.open，IPC 約 1-2 ms)
+                                   │ ($.process.open，IPC 約 1–4 ms)
                                    ▼
                  ┌───────────────────────────────────┐
                  │  常駐 Python Worker               │
@@ -67,7 +67,8 @@
 | `@file` 檔案與 IDE 附件 | `prompt.attachment` | 可以（`next({ ...e, text })`） | 可以（取代文字） | 透過 matcher 只攔檔案/資源類附件，不掃內部系統提醒（0 ms 額外負擔） |
 | Skill 展開內文 | `skill.prompt` | 可以（`next({ ...e, text })`） | 可以（取代文字） | 掃描 skill 展開後的 prompt 文字 |
 | `Read`（文字檔） | `tool.call`（`Read`） | 可以（`result.file.content`） | 可以（`{ deny }`） | 已於 `claude -p` 實測通過；支援 `excludePaths` |
-| `Read`（圖片 / PDF） | `tool.call`（`Read`） | 無法（base64 二進位） | 可以（`binaryAction: "block"`） | 純文字 Presidio 無法 OCR；預設 `"warn"` 記錄提醒 |
+| `Read`（`.ipynb` notebook） | `tool.call`（`Read`） | 可以（`cells[].source` 與 `outputs[].text`） | 可以（`{ deny }`） | 已於 `claude -p` 實測通過；儲存格圖片輸出依 `binaryAction` 處理 |
+| `Read`（圖片 / PDF / `parts`） | `tool.call`（`Read`） | `parts` 文字：可以；base64：無法 | 可以（`binaryAction: "block"`） | 會掃描 `parts` 頁面附帶的 `pages[].text`；純文字 Presidio 無法 OCR base64 圖片/PDF（預設 `"warn"`） |
 | `Bash` 輸出 | `tool.call`（`Bash`） | 可以（`stdout` 與 `stderr`） | 可以（`{ deny }`） | 指令已在本機執行完畢，遮蔽/擋下保護的是送給模型的輸出 |
 | `Grep` / `WebFetch` | `tool.call`（`Grep` / `WebFetch`） | 可以（`content` / `result`） | 可以（`{ deny }`） | 掛 `WebFetch` hook 會停用其自動轉背景功能 |
 | MCP 工具回傳 | `tool.run`（`/^mcp__/`） | 可以（`content` blocks） | 可以（`{ deny }`） | 以遮蔽後文字區塊取代模型看到的結果；不 OCR 圖片 |
@@ -178,23 +179,23 @@ uv run pytest -v
 # 2. 靜態檢查 plugin manifest 與 mod hooks
 claude plugin validate .
 
-# 3. Claude Code mod 自動化測試（12 項，不連網、不呼叫模型）
+# 3. Claude Code mod 自動化測試（16 項，不連網、不呼叫模型）
 claude plugin test .
 
 # 4. 偵測率與延遲基準測試
 uv run python scripts/benchmark.py
 ```
 
-### 實測效能數據（Apple Silicon Mac，Claude Code v2.1.337）
+### 實測效能數據（Apple M2、macOS 26.5.2、Claude Code v2.1.337、Python 3.14.6，2026-12-07）
 
 | 項目 | 實測結果 |
 | --- | --- |
-| 每次重新 spawn Python + 載模型（對照組） | 每次約 1,941 ms |
-| 常駐 worker 暖機（`session.start`） | 每次 session 一次，約 700–1,240 ms |
-| 暖機後短文字掃描（Presidio 本體） | 中位數 **3.0 ms**（最快 2.1 ms） |
-| Mod 端到端來回（`prompt` / `Read` / `Bash`） | **6–15 ms**（IPC 額外耗時約 1–2 ms） |
-| 該 session 首次中文 NER 呼叫 | 約 115–124 ms |
-| 14,795 字大型 CSV（含 1,000 個敏感欄位） | **539 ms** |
+| 每次重新 spawn Python + 載模型 + 1 次掃描（對照組） | 每次 **1,851.8 ms** |
+| 常駐 worker 暖機（`session.start`） | 每次 session 一次，**671.3 ms**（`loadMs`）/ **1,191.8 ms**（啟動至就緒 wall 時間） |
+| 暖機後短文字掃描（Presidio 本體，18 句語料） | 中位數 **2.42 ms**（最快 **1.64 ms**，首次中文 NER **88.34 ms**） |
+| 暖機後短文字掃描（IPC wall 時間） | 中位數 **2.48 ms**（最快 **1.69 ms**） |
+| Mod 端到端來回（`claude -p`） | 暖機短 prompt **4–11 ms**；新 session 首次多行 `Read`/`Bash`/`@file` **119–160 ms**（IPC 額外耗時 **1–4 ms**） |
+| 14,795 字大型 CSV（含 1,000 個敏感欄位） | **502.62 ms** Presidio（**504.4 ms** IPC wall） |
 | 18 句虛構測試語料（21 個預期實體） | 命中 **19/21（90.5%）**，**0 誤判** |
 
 ## 已知限制

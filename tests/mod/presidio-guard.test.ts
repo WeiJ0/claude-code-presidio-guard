@@ -326,3 +326,118 @@ test('loads project presidio-guard.json and respects excludePaths', async ($, on
   const scanned = await $.tool.call({ tool: 'Read', file_path: '/demo/src/app.txt' })
   expect((scanned.result as { file: { content: string } }).file.content).toBe('<TW_NATIONAL_ID>')
 })
+
+test('masks notebook (.ipynb) cell sources and text outputs in Read', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  const fakeKey = 'sk-ant' + '-FAKE' // split to avoid GitHub secret scanning
+  on('tool.call', () => ({
+    result: {
+      type: 'notebook',
+      file: {
+        filePath: '/demo/sample.ipynb',
+        cells: [
+          {
+            cellType: 'markdown',
+            cell_id: 'md1',
+            source: 'Contact: 0912-345-678',
+          },
+          {
+            cellType: 'code',
+            cell_id: 'code1',
+            source: `id = "A123456789"\nkey = "${fakeKey}"`,
+            outputs: [
+              { output_type: 'stream', text: `stdout id=A123456789 key=${fakeKey}` },
+              {
+                output_type: 'display_data',
+                text: 'caption 0912-345-678',
+                image: { image_data: 'iVBORw0KGgo=', media_type: 'image/png' },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  }))
+
+  const res = await $.tool.call({ tool: 'Read', file_path: '/demo/sample.ipynb' })
+  expect(res.deny).toBeUndefined()
+  const cells = (res.result as { file: { cells: Array<{ source: string; outputs?: Array<{ text?: string; image?: unknown }> }> } }).file.cells
+  expect(cells[0]?.source).toBe('Contact: <PHONE_NUMBER>')
+  expect(cells[1]?.source).toBe('id = "<TW_NATIONAL_ID>"\nkey = "<API_KEY>"')
+  expect(cells[1]?.outputs?.[0]?.text).toBe('stdout id=<TW_NATIONAL_ID> key=<API_KEY>')
+  expect(cells[1]?.outputs?.[1]?.text).toBe('caption <PHONE_NUMBER>')
+  expect(cells[1]?.outputs?.[1]?.image).toBeDefined()
+})
+
+test('blocks notebook (.ipynb) when cell output contains a blocked entity', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  const fakePem = '-----BEGIN RSA ' + 'PRIVATE KEY-----\nFAKE' // split to avoid GitHub secret scanning
+  on('tool.call', () => ({
+    result: {
+      type: 'notebook',
+      file: {
+        filePath: '/demo/secret.ipynb',
+        cells: [
+          {
+            cellType: 'code',
+            cell_id: 'code1',
+            source: 'print(key)',
+            outputs: [{ output_type: 'stream', text: fakePem }],
+          },
+        ],
+      },
+    },
+  }))
+
+  const res = await $.tool.call({ tool: 'Read', file_path: '/demo/secret.ipynb' })
+  expect(res.deny).toContain('PRIVATE_KEY')
+})
+
+test(
+  'blocks notebook (.ipynb) image outputs when binaryAction is block',
+  { options: { binaryAction: 'block' } },
+  async ($, on) => {
+    setupMockWorker(on, defaultResponder)
+    on('tool.call', () => ({
+      result: {
+        type: 'notebook',
+        file: {
+          filePath: '/demo/chart.ipynb',
+          cells: [
+            {
+              cellType: 'code',
+              cell_id: 'code1',
+              source: 'plot()',
+              outputs: [
+                {
+                  output_type: 'display_data',
+                  text: '<Figure>',
+                  image: { image_data: 'iVBORw0KGgo=', media_type: 'image/png' },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    }))
+
+    const res = await $.tool.call({ tool: 'Read', file_path: '/demo/chart.ipynb' })
+    expect(res.deny).toContain('notebook image output')
+  },
+)
+
+test('masks text inside Read parts (PDF pages) and respects binaryAction', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  on('tool.call', () => ({
+    result: {
+      type: 'parts',
+      file: { filePath: '/demo/report.pdf', originalSize: 1024, count: 1, outputDir: '/tmp' },
+      pages: [{ base64: 'iVBORw0KGgo=', mediaType: 'image/png', text: 'Customer A123456789' }],
+    },
+  }))
+
+  const res = await $.tool.call({ tool: 'Read', file_path: '/demo/report.pdf' })
+  expect(res.deny).toBeUndefined()
+  const pages = (res.result as { pages: Array<{ text: string }> }).pages
+  expect(pages[0]?.text).toBe('Customer <TW_NATIONAL_ID>')
+})

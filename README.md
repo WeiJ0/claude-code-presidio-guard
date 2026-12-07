@@ -12,7 +12,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
   - User prompts (`prompt.submit`) — rewrite in place or drop
   - Slash command arguments (`command.run`) & skill prompts (`skill.prompt`)
   - `@file` mentions, IDE file context, nested memory, and MCP resource attachments (`prompt.attachment`)
-  - Built-in tool outputs: `Read` (text files), `Bash` (`stdout` & `stderr`), `Grep`, `WebFetch` (`tool.call`)
+  - Built-in tool outputs: `Read` (text files, `.ipynb` notebook cells/outputs, and PDF `parts` text), `Bash` (`stdout` & `stderr`), `Grep`, `WebFetch` (`tool.call`)
   - MCP tool results (`tool.run` on `/^mcp__/`)
 - **Built-in + Taiwan & developer secret recognizers**:
   - Presidio built-ins: `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `IP_ADDRESS`, `IBAN_CODE`, optional `PERSON`
@@ -24,7 +24,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
   - `PRIVATE_KEY`: PEM private key blocks (blocked by default)
   - `ENV_SECRET`: `.env` / config `KEY=value` secret assignments with Shannon entropy & placeholder filtering
 - **Per-entity policy**: configure `mask` (e.g. `<TW_NATIONAL_ID>`) or `block` independently per entity, customize placeholders, tune confidence thresholds, define exact/regex allowlists, and control fail-closed (`onError: "block"`, default) vs fail-open behavior.
-- **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~3–15 ms round-trip after ~0.7 s startup).
+- **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~4–11 ms warm short-text round-trip after ~0.67 s model load / ~1.19 s worker startup).
 - **Live status command**: run `/presidio-status` inside Claude Code to inspect active policy, worker health, scan counts, and latency.
 
 ## How It Works
@@ -40,7 +40,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
                  │  - tool.call / tool.run           │
                  └─────────────────┬─────────────────┘
                                    │ stdin/stdout JSON lines
-                                   │ ($.process.open, ~1-2 ms IPC)
+                                   │ ($.process.open, ~1-4 ms IPC)
                                    ▼
                  ┌───────────────────────────────────┐
                  │  Persistent Python Worker         │
@@ -67,7 +67,8 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
 | `@file` mentions & IDE context | `prompt.attachment` | Yes (`next({ ...e, text })`) | Yes (replace text) | Scoped to file/resource attachment types so engine reminders add 0 ms |
 | Skill body expansions | `skill.prompt` | Yes (`next({ ...e, text })`) | Yes (replace text) | Scans expanded skill prompt text |
 | `Read` (text files) | `tool.call` (`Read`) | Yes (`result.file.content`) | Yes (`{ deny }`) | Verified in `claude -p`; `excludePaths` supported |
-| `Read` (images / PDFs) | `tool.call` (`Read`) | No (base64 binary) | Yes (`binaryAction: "block"`) | Presidio text analyzer cannot OCR images/PDFs; default `"warn"` |
+| `Read` (`.ipynb` notebooks) | `tool.call` (`Read`) | Yes (`cells[].source` & `outputs[].text`) | Yes (`{ deny }`) | Verified in `claude -p`; cell image outputs follow `binaryAction` |
+| `Read` (images / PDFs / `parts`) | `tool.call` (`Read`) | `parts` text: Yes; base64: No | Yes (`binaryAction: "block"`) | Scans extracted `pages[].text` on `parts`; cannot OCR base64 images/PDFs (`binaryAction` defaults to `"warn"`) |
 | `Bash` output | `tool.call` (`Bash`) | Yes (`stdout` & `stderr`) | Yes (`{ deny }`) | Command already executed before output inspection |
 | `Grep` / `WebFetch` | `tool.call` (`Grep` / `WebFetch`) | Yes (`content` / `result`) | Yes (`{ deny }`) | Note: hooking `WebFetch` disables its background move |
 | MCP tool results | `tool.run` (`/^mcp__/`) | Yes (`content` blocks) | Yes (`{ deny }`) | Replaces text blocks Claude reads; binary images not OCR'd |
@@ -180,23 +181,23 @@ uv run pytest -v
 # 2. Validate Claude Code plugin manifest and static hook analysis
 claude plugin validate .
 
-# 3. Claude Code mod automated tests (12 tests, no network or LLM calls)
+# 3. Claude Code mod automated tests (16 tests, no network or LLM calls)
 claude plugin test .
 
 # 4. Detection accuracy & latency benchmark
 uv run python scripts/benchmark.py
 ```
 
-### Measured Performance (Apple Silicon Mac, Claude Code v2.1.337)
+### Measured Performance (Apple M2, macOS 26.5.2, Claude Code v2.1.337, Python 3.14.6 — 2026-12-07)
 
 | Metric | Measured Result |
 | --- | --- |
-| One-shot Python spawn + load (for comparison) | ~1,941 ms per call |
-| Persistent worker warmup (`session.start`) | ~700–1,240 ms once per session |
-| Warm short-text scan (Presidio) | median **3.0 ms** (min 2.1 ms) |
-| Mod end-to-end round-trip (`prompt` / `Read` / `Bash`) | **6–15 ms** (IPC overhead ~1–2 ms) |
-| First Chinese NER call in a session | ~115–124 ms |
-| Large CSV (14,795 chars, 1,000 findings) | **539 ms** |
+| One-shot Python spawn + load + 1 scan (for comparison) | **1,851.8 ms** per call |
+| Persistent worker warmup (`session.start`) | **671.3 ms** (`loadMs`) / **1,191.8 ms** spawn-to-ready wall time (once per session) |
+| Warm short-text scan (Presidio, 18-sentence corpus) | median **2.42 ms** (min **1.64 ms**, max **88.34 ms** on first Chinese NER call) |
+| Warm short-text scan (IPC wall time) | median **2.48 ms** (min **1.69 ms**) |
+| Mod end-to-end round-trip (`claude -p`) | **4–11 ms** warm short prompts; **119–160 ms** first multi-line `Read`/`Bash`/`@file` scan in a fresh session (IPC overhead **1–4 ms**) |
+| Large CSV (14,795 chars, 1,000 findings) | **502.62 ms** Presidio (**504.4 ms** IPC wall) |
 | Synthetic corpus accuracy (18 sentences, 21 entities) | **19/21 (90.5%)**, **0 false positives** |
 
 ## Known Limitations

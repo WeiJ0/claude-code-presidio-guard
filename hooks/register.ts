@@ -88,6 +88,211 @@ function formatStatusReport(cfg: ResolvedConfig): string {
   return lines.join('\n')
 }
 
+type NotebookOutput = {
+  output_type?: string
+  text?: unknown
+  image?: unknown
+  [k: string]: unknown
+}
+
+type NotebookCell = {
+  cellType?: string
+  cell_id?: string
+  source?: unknown
+  outputs?: unknown
+  [k: string]: unknown
+}
+
+type ReadPartsPage = {
+  base64?: unknown
+  mediaType?: unknown
+  error?: unknown
+  text?: unknown
+  [k: string]: unknown
+}
+
+type ReadResultObject = {
+  type?: string
+  file?: {
+    content?: unknown
+    cells?: unknown
+    [k: string]: unknown
+  }
+  pages?: unknown
+  [k: string]: unknown
+}
+
+async function handleNotebookRead(
+  $: EngineInterface,
+  cfg: ResolvedConfig,
+  filePath: string,
+  resObj: ReadResultObject,
+): Promise<{ kind: 'unchanged' } | { kind: 'masked'; result: ReadResultObject } | { kind: 'deny'; reason: string }> {
+  const rawCells = resObj.file?.cells
+  if (!Array.isArray(rawCells) || rawCells.length === 0) {
+    return { kind: 'unchanged' }
+  }
+
+  let changed = false
+  let imageOutputCount = 0
+  const nextCells: unknown[] = []
+
+  for (let i = 0; i < rawCells.length; i += 1) {
+    const cell = rawCells[i]
+    if (!cell || typeof cell !== 'object') {
+      nextCells.push(cell)
+      continue
+    }
+
+    const cellObj = cell as NotebookCell
+    const cellId = typeof cellObj.cell_id === 'string' && cellObj.cell_id ? cellObj.cell_id : `#${i}`
+    let cellChanged = false
+    let nextSource = cellObj.source
+
+    if (typeof cellObj.source === 'string' && cellObj.source.trim()) {
+      const outcome = await safeScan($, cellObj.source, `Read ${filePath} [cell ${cellId}]`)
+      if (outcome.kind === 'error-block') return { kind: 'deny', reason: outcome.reason }
+      if (outcome.kind === 'ok' && outcome.result.action === 'block') {
+        return {
+          kind: 'deny',
+          reason: formatBlockReason(`Read ${filePath} [cell ${cellId}]`, outcome.result.blockedEntities),
+        }
+      }
+      if (outcome.kind === 'ok' && outcome.result.action === 'mask') {
+        nextSource = outcome.result.text
+        cellChanged = true
+      }
+    }
+
+    let nextOutputs = cellObj.outputs
+    if (Array.isArray(cellObj.outputs)) {
+      let outputsChanged = false
+      const mappedOutputs: unknown[] = []
+
+      for (let j = 0; j < cellObj.outputs.length; j += 1) {
+        const out = cellObj.outputs[j]
+        if (!out || typeof out !== 'object') {
+          mappedOutputs.push(out)
+          continue
+        }
+        const outObj = out as NotebookOutput
+
+        if (outObj.image !== undefined && outObj.image !== null) {
+          imageOutputCount += 1
+          if (cfg.binaryAction === 'block') {
+            return {
+              kind: 'deny',
+              reason: `Blocked by presidio-guard (Read ${filePath} [cell ${cellId} output #${j}]): notebook image output cannot be scanned by text Presidio and binaryAction is "block".`,
+            }
+          }
+        }
+
+        if (typeof outObj.text === 'string' && outObj.text.trim()) {
+          const outcome = await safeScan($, outObj.text, `Read ${filePath} [cell ${cellId} output #${j}]`)
+          if (outcome.kind === 'error-block') return { kind: 'deny', reason: outcome.reason }
+          if (outcome.kind === 'ok' && outcome.result.action === 'block') {
+            return {
+              kind: 'deny',
+              reason: formatBlockReason(
+                `Read ${filePath} [cell ${cellId} output #${j}]`,
+                outcome.result.blockedEntities,
+              ),
+            }
+          }
+          if (outcome.kind === 'ok' && outcome.result.action === 'mask') {
+            mappedOutputs.push({ ...outObj, text: outcome.result.text })
+            outputsChanged = true
+            continue
+          }
+        }
+
+        mappedOutputs.push(outObj)
+      }
+
+      if (outputsChanged) {
+        nextOutputs = mappedOutputs
+        cellChanged = true
+      }
+    }
+
+    if (cellChanged) {
+      changed = true
+      nextCells.push({ ...cellObj, source: nextSource, outputs: nextOutputs })
+    } else {
+      nextCells.push(cellObj)
+    }
+  }
+
+  if (imageOutputCount > 0 && cfg.binaryAction === 'warn') {
+    $.ui.log(
+      `presidio-guard: skipped ${imageOutputCount} binary image output(s) in notebook ${filePath}`,
+    )
+  }
+
+  if (!changed) return { kind: 'unchanged' }
+  return {
+    kind: 'masked',
+    result: {
+      ...resObj,
+      file: { ...resObj.file, cells: nextCells },
+    },
+  }
+}
+
+async function handlePartsRead(
+  $: EngineInterface,
+  cfg: ResolvedConfig,
+  filePath: string,
+  resObj: ReadResultObject,
+): Promise<{ kind: 'unchanged' } | { kind: 'masked'; result: ReadResultObject } | { kind: 'deny'; reason: string }> {
+  const rawPages = Array.isArray(resObj.pages) ? resObj.pages : []
+  const hasBinaryPage = rawPages.length === 0 || rawPages.some(p => Boolean(p && typeof p === 'object' && (p as ReadPartsPage).base64))
+
+  if (hasBinaryPage && cfg.binaryAction === 'block') {
+    return {
+      kind: 'deny',
+      reason: `Blocked by presidio-guard (Read ${filePath}): binary content (parts/PDF pages) cannot be scanned by text Presidio and binaryAction is "block".`,
+    }
+  }
+
+  let changed = false
+  const nextPages: unknown[] = []
+  for (let i = 0; i < rawPages.length; i += 1) {
+    const page = rawPages[i]
+    if (!page || typeof page !== 'object') {
+      nextPages.push(page)
+      continue
+    }
+    const pageObj = page as ReadPartsPage
+    if (typeof pageObj.text === 'string' && pageObj.text.trim()) {
+      const outcome = await safeScan($, pageObj.text, `Read ${filePath} [page #${i + 1}]`)
+      if (outcome.kind === 'error-block') return { kind: 'deny', reason: outcome.reason }
+      if (outcome.kind === 'ok' && outcome.result.action === 'block') {
+        return {
+          kind: 'deny',
+          reason: formatBlockReason(`Read ${filePath} [page #${i + 1}]`, outcome.result.blockedEntities),
+        }
+      }
+      if (outcome.kind === 'ok' && outcome.result.action === 'mask') {
+        nextPages.push({ ...pageObj, text: outcome.result.text })
+        changed = true
+        continue
+      }
+    }
+    nextPages.push(pageObj)
+  }
+
+  if (hasBinaryPage && cfg.binaryAction === 'warn') {
+    $.ui.log(`presidio-guard: skipped binary page image(s) in Read (parts) for ${filePath}`)
+  }
+
+  if (!changed) return { kind: 'unchanged' }
+  return {
+    kind: 'masked',
+    result: { ...resObj, pages: nextPages },
+  }
+}
+
 export function register(on: On, options?: PluginUserConfig): void {
   savedOptions = options ?? {}
   cachedConfig = undefined
@@ -239,7 +444,7 @@ export function register(on: On, options?: PluginUserConfig): void {
     return { text: `[${formatErrorBlockReason('skill', next.error.kind)}]` }
   })
 
-  // 7. Read tool: mask or block file contents; handle binary (image/PDF) per binaryAction
+  // 7. Read tool: mask or block text, notebook (.ipynb), and PDF parts text; handle binary per binaryAction
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) return ran
@@ -252,10 +457,22 @@ export function register(on: On, options?: PluginUserConfig): void {
       return ran
     }
 
-    const resObj = ran.result as
-      | { type?: string; file?: { content?: string; [k: string]: unknown }; [k: string]: unknown }
-      | undefined
+    const resObj = ran.result as ReadResultObject | undefined
     if (!resObj || typeof resObj !== 'object') return ran
+
+    if (resObj.type === 'notebook') {
+      const nb = await handleNotebookRead($, cfg, filePath, resObj)
+      if (nb.kind === 'deny') return { deny: nb.reason }
+      if (nb.kind === 'masked') return { result: nb.result }
+      return ran
+    }
+
+    if (resObj.type === 'parts') {
+      const parts = await handlePartsRead($, cfg, filePath, resObj)
+      if (parts.kind === 'deny') return { deny: parts.reason }
+      if (parts.kind === 'masked') return { result: parts.result }
+      return ran
+    }
 
     if (resObj.type !== 'text') {
       if (cfg.binaryAction === 'block') {

@@ -9,7 +9,7 @@
 ## 功能特色
 
 - **送出模型前即攔截與改寫**：
-  - 使用者輸入的 prompt（`prompt.submit`）— 原地遮蔽或直接擋下
+  - 使用者輸入的 prompt（`prompt.submit`）：原地遮蔽或直接擋下
   - Slash command 參數（`command.run`）與 skill 展開內容（`skill.prompt`）
   - `@file` 檔案提及、IDE 開啟/選取檔案內容、nested memory 與 MCP 資源附件（`prompt.attachment`）
   - 內建工具輸出：`Read`（文字檔、`.ipynb` notebook 儲存格與文字輸出、PDF `parts` 擷取文字）、`Bash`（`stdout` 與 `stderr`）、`Grep`、`WebFetch`（`tool.call`）
@@ -25,7 +25,7 @@
   - `ENV_SECRET`：`.env` 或設定檔中 `KEY=value` 形式的密碼/權杖（以 Shannon 熵值與佔位符過濾降低誤判）
 - **彈性政策設定**：可分實體指定 `mask`（換成 `<TW_NATIONAL_ID>` 等標記）或 `block`、自訂取代標記、設定信心門檻、設定精確值與 regex allowlist（放行專案測試假號碼），以及設定 Presidio 異常時要擋下（預設 `onError: "block"`，fail-closed）或放行（`"allow"`）。
 - **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。每次 session 暖機約 0.67 秒（含啟動程序 wall 約 1.19 秒），暖機後短文字掃描來回約 **4–11 ms**。
-- **內建指令**：常駐安裝後執行一次 `/presidio-setup` 在 plugin 專屬資料目錄建置 Python 環境（支援 `--en-only`），並可用 `/presidio-status` 檢視目前設定、常駐 worker 狀態、遮蔽/阻擋次數與延遲統計。
+- **環境建置與狀態指令**：從 GitHub Releases 下載者執行 `./scripts/setup.sh`，透過 `/plugin` 安裝者執行 `/presidio-setup`（支援 `--en-only`）在 plugin 專屬資料目錄建置 Python 環境。兩種方式皆可用 `/presidio-status` 檢視目前設定、常駐 worker 狀態、遮蔽或阻擋次數與延遲統計。
 
 ## 運作流程
 
@@ -88,9 +88,51 @@
 
 ## 安裝步驟
 
-### 常駐安裝（推薦，所有專案生效）
+### 從 GitHub Releases 下載（推薦）
 
-確認本機已安裝 [`uv`](https://docs.astral.sh/uv/)，在 Claude Code 內執行以下兩行即可常駐安裝：
+1. **先決條件**：確認本機已安裝 Claude Code `2.1.336` 以上、Python `3.11` 以上與 [`uv`](https://docs.astral.sh/uv/)。
+2. 到 [GitHub Releases 最新版本頁面](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest)下載 **Source code (zip)**，解壓縮（例如 `claude-code-presidio-guard-0.1.2/`）後改名移到固定位置，例如 `~/presidio-guard`：
+
+```bash
+mv claude-code-presidio-guard-* ~/presidio-guard
+cd ~/presidio-guard
+```
+
+3. 在資料夾內執行安裝腳本，建立 `.venv` 並下載 spaCy 模型（`en_core_web_sm` 與 `zh_core_web_sm`）：
+
+```bash
+./scripts/setup.sh
+```
+
+4. 以 `--plugin-dir` 啟動 Claude Code（僅對該次啟動有效，不會更動全域設定）：
+
+```bash
+claude --plugin-dir ~/presidio-guard
+```
+
+5. 若希望在每個專案都自動開啟，可在 `~/.zshrc` 加入 alias：
+
+```bash
+alias claude='claude --plugin-dir ~/presidio-guard'
+```
+
+6. 在對話中輸入 `/presidio-status` 確認狀態，或直接從終端機檢查：
+
+```bash
+claude -p "/presidio-status" --plugin-dir ~/presidio-guard
+```
+
+> **需要修改原始碼或本機開發？** 用 `git clone` 取代下載 zip，其餘步驟完全相同：
+>
+> ```bash
+> git clone https://github.com/WeiJ0/claude-code-presidio-guard.git ~/presidio-guard
+> cd ~/presidio-guard
+> ./scripts/setup.sh
+> ```
+
+### 用 `/plugin` 安裝（另一種方式）
+
+如果不使用 `--plugin-dir`，也可以透過 Claude Code 內建的 plugin marketplace 安裝，讓所有專案自動載入（需確保 `PATH` 中有 [`uv`](https://docs.astral.sh/uv/)）：
 
 ```text
 /plugin marketplace add WeiJ0/claude-code-presidio-guard
@@ -110,36 +152,7 @@
 
 > 習慣在終端機安裝也可以：`claude plugin marketplace add WeiJ0/claude-code-presidio-guard && claude plugin install presidio-guard@presidio-guard`，接著進 Claude Code 跑 `/presidio-setup`。
 
-### 試用或本機開發（`--plugin-dir`）
-
-若只想在單次 session 試用或本機開發，不更動全域設定：
-
-1. 取得本專案：
-
-```bash
-git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
-cd claude-code-presidio-guard
-```
-
-2. 執行安裝腳本（在 repo 內建立 `.venv` 並下載 spaCy 模型）：
-
-```bash
-./scripts/setup.sh
-```
-
-3. 單次載入：
-
-```bash
-claude --plugin-dir /path/to/claude-code-presidio-guard
-```
-
-在對話內輸入 `/presidio-status` 查看狀態，或用非互動模式檢查：
-
-```bash
-claude -p "/presidio-status" --plugin-dir /path/to/claude-code-presidio-guard
-```
-
-### 專案層級共用（團隊 repo）
+#### 專案層級共用（團隊 repo）
 
 若想讓整個團隊 clone 專案時自動帶出這個 plugin，可在專案的 `.claude/settings.json` 宣告：
 

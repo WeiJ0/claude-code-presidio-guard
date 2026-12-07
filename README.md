@@ -25,7 +25,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
   - `ENV_SECRET`: `.env` / config `KEY=value` secret assignments with Shannon entropy & placeholder filtering
 - **Per-entity policy**: configure `mask` (e.g. `<TW_NATIONAL_ID>`) or `block` independently per entity, customize placeholders, tune confidence thresholds, define exact/regex allowlists, and control fail-closed (`onError: "block"`, default) vs fail-open behavior.
 - **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~4–11 ms warm short-text round-trip after ~0.67 s model load / ~1.19 s worker startup).
-- **Built-in slash commands**: run `/presidio-setup` once after permanent install to build the Python venv inside the plugin data directory (`--en-only` supported), and `/presidio-status` to inspect active policy, worker health, scan counts, and latency.
+- **Setup & status commands**: if you download from GitHub Releases, run `./scripts/setup.sh`; if you install via `/plugin`, run `/presidio-setup` (`--en-only` supported) to build the Python venv inside the plugin data directory. Use `/presidio-status` in either setup to inspect active policy, worker health, scan counts, and latency.
 
 ## How It Works
 
@@ -88,9 +88,51 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
 
 ## Installation
 
-### Permanent Install via Plugin Marketplace (Recommended)
+### Download from GitHub Releases (Recommended)
 
-Install once in Claude Code so `presidio-guard` protects all of your projects automatically (requires [`uv`](https://docs.astral.sh/uv/) on your `PATH`):
+1. **Prerequisites**: Claude Code `>= 2.1.336`, Python `>= 3.11`, and [`uv`](https://docs.astral.sh/uv/).
+2. Download **Source code (zip)** from the [latest GitHub Release](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest), extract it (for example, `claude-code-presidio-guard-0.1.2/`), and move/rename the folder to a fixed location such as `~/presidio-guard`:
+
+```bash
+mv claude-code-presidio-guard-* ~/presidio-guard
+cd ~/presidio-guard
+```
+
+3. Run the setup script inside that folder to create `.venv` and download the spaCy models (`en_core_web_sm` + `zh_core_web_sm`):
+
+```bash
+./scripts/setup.sh
+```
+
+4. Start Claude Code with `--plugin-dir` (applies only to that session and does not modify global settings):
+
+```bash
+claude --plugin-dir ~/presidio-guard
+```
+
+5. To keep `presidio-guard` active across every project, add an alias to `~/.zshrc` (or your shell profile):
+
+```bash
+alias claude='claude --plugin-dir ~/presidio-guard'
+```
+
+6. Verify inside a session with `/presidio-status`, or check non-interactively from your terminal:
+
+```bash
+claude -p "/presidio-status" --plugin-dir ~/presidio-guard
+```
+
+> **Developing or modifying the source code?** Use `git clone` instead of downloading the release zip, then follow the exact same steps above:
+>
+> ```bash
+> git clone https://github.com/WeiJ0/claude-code-presidio-guard.git ~/presidio-guard
+> cd ~/presidio-guard
+> ./scripts/setup.sh
+> ```
+
+### Install with `/plugin` (Alternative)
+
+As an alternative to `--plugin-dir`, you can install `presidio-guard` through Claude Code's built-in plugin marketplace so it loads automatically across all projects (requires [`uv`](https://docs.astral.sh/uv/) on your `PATH`):
 
 ```text
 /plugin marketplace add WeiJ0/claude-code-presidio-guard
@@ -110,36 +152,7 @@ Then run the one-time environment setup inside Claude Code (or start a new sessi
 
 > Prefer shell CLI commands? Run `claude plugin marketplace add WeiJ0/claude-code-presidio-guard && claude plugin install presidio-guard@presidio-guard`, then start Claude Code and run `/presidio-setup`.
 
-### Try Once or Local Development (`--plugin-dir`)
-
-To test without installing globally or to develop locally:
-
-1. Clone this repository:
-
-```bash
-git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
-cd claude-code-presidio-guard
-```
-
-2. Run the setup script to create a local `.venv` and download the spaCy models:
-
-```bash
-./scripts/setup.sh
-```
-
-3. Load the mod for a single session without modifying global settings:
-
-```bash
-claude --plugin-dir /path/to/claude-code-presidio-guard
-```
-
-Check status inside the session with `/presidio-status`, or non-interactively:
-
-```bash
-claude -p "/presidio-status" --plugin-dir /path/to/claude-code-presidio-guard
-```
-
-### Project-Level Sharing (Team Repository)
+#### Project-Level Sharing (Team Repository)
 
 To enable the plugin for everyone cloning a repository, declare the marketplace and plugin in your project's `.claude/settings.json`:
 

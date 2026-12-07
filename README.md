@@ -1,0 +1,239 @@
+# Presidio Guard for Claude Code
+
+[繁體中文 (Traditional Chinese)](./README.zh-TW.md)
+
+A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) powered by [Microsoft Presidio](https://presidio.dataprivacystack.org/) that detects, masks, or blocks PII and developer secrets **before** they are sent to the model.
+
+> **Defense in Depth**: This mod is an additional local safeguard, not a guarantee against data leakage. Pattern matching and NER can miss unusual phrasing or produce false positives. Never rely on redaction alone for regulated secrets—use proper secret management, Claude Code permission rules, and `.claudeignore` / deny rules alongside it.
+
+## Features
+
+- **In-process interception before model transmission**:
+  - User prompts (`prompt.submit`) — rewrite in place or drop
+  - Slash command arguments (`command.run`) & skill prompts (`skill.prompt`)
+  - `@file` mentions, IDE file context, nested memory, and MCP resource attachments (`prompt.attachment`)
+  - Built-in tool outputs: `Read` (text files), `Bash` (`stdout` & `stderr`), `Grep`, `WebFetch` (`tool.call`)
+  - MCP tool results (`tool.run` on `/^mcp__/`)
+- **Built-in + Taiwan & developer secret recognizers**:
+  - Presidio built-ins: `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `IP_ADDRESS`, `IBAN_CODE`, optional `PERSON`
+  - `TW_NATIONAL_ID`: Taiwan National ID (`[A-Z][12]\d{8}`) with official MOI checksum validation
+  - `TW_ARC`: Taiwan Alien Resident Certificate, both new-style (`[A-Z][89]\d{8}`) and old-style (`[A-Z][A-D]\d{8}`), with checksum validation
+  - `TW_UBN`: Taiwan Unified Business Number (統一編號, 8 digits) with MOF 2023 mod-5 checksum + nearby/CSV-column context validation
+  - `PHONE_NUMBER` (Taiwan): mobile (`09xx-xxx-xxx`, `+886 9xx...`, `09xxxxxxxx`) and landline (`(02) 2345-6789`, `04-2345-6789`, `037-123-456`, `+886-2-...`) with suppression of technical prefixes (`build 0912345678`, `order ...`)
+  - `API_KEY`: Anthropic (`sk-ant-`), OpenAI (`sk-`, `sk-proj-`), AWS (`AKIA`/`ASIA`), GitHub (`ghp_`/`github_pat_`), GitLab (`glpat-`), Stripe, Slack, Google (`AIza`), HuggingFace, npm, PyPI, JWT
+  - `PRIVATE_KEY`: PEM private key blocks (blocked by default)
+  - `ENV_SECRET`: `.env` / config `KEY=value` secret assignments with Shannon entropy & placeholder filtering
+- **Per-entity policy**: configure `mask` (e.g. `<TW_NATIONAL_ID>`) or `block` independently per entity, customize placeholders, tune confidence thresholds, define exact/regex allowlists, and control fail-closed (`onError: "block"`, default) vs fail-open behavior.
+- **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~3–15 ms round-trip after ~0.7 s startup).
+- **Live status command**: run `/presidio-status` inside Claude Code to inspect active policy, worker health, scan counts, and latency.
+
+## How It Works
+
+```text
+  User Prompt / @file / Read / Bash / Grep / WebFetch / MCP Tool Output
+                                   │
+                                   ▼
+                 ┌───────────────────────────────────┐
+                 │  Claude Code Mod (hooks/*.ts)     │
+                 │  - prompt.submit / command.run    │
+                 │  - prompt.attachment / skill      │
+                 │  - tool.call / tool.run           │
+                 └─────────────────┬─────────────────┘
+                                   │ stdin/stdout JSON lines
+                                   │ ($.process.open, ~1-2 ms IPC)
+                                   ▼
+                 ┌───────────────────────────────────┐
+                 │  Persistent Python Worker         │
+                 │  (server/server.py)               │
+                 │  - Presidio Analyzer + Anonymizer │
+                 │  - spaCy en_core_web_sm + zh      │
+                 │  - Custom TW & Secret Recognizers │
+                 └─────────────────┬─────────────────┘
+                                   │
+                 ┌─────────────────┴─────────────────┐
+                 ▼                                   ▼
+        action == "block"                   action == "mask"
+     (or error & fail-closed)              Replace spans with
+     Drop prompt / deny result          <TW_NATIONAL_ID>, <API_KEY>
+     -> Claude never sees it            -> Claude sees masked text
+```
+
+## What Can & Cannot Be Intercepted
+
+| Source | Hook / Mechanism | Mask (Rewrite)? | Block? | Notes |
+| --- | --- | --- | --- | --- |
+| User prompt (plain text) | `prompt.submit` | Yes (`next({ ...e, text })`) | Yes (`{ drop }`) | Rewrites before reaching model; transcript shows masked text |
+| Slash command args | `command.run` | Yes (`next({ ...e, args })`) | Yes (`{ text }`) | `prompt.submit` cannot rewrite when `e.command` is set |
+| `@file` mentions & IDE context | `prompt.attachment` | Yes (`next({ ...e, text })`) | Yes (replace text) | Scoped to file/resource attachment types so engine reminders add 0 ms |
+| Skill body expansions | `skill.prompt` | Yes (`next({ ...e, text })`) | Yes (replace text) | Scans expanded skill prompt text |
+| `Read` (text files) | `tool.call` (`Read`) | Yes (`result.file.content`) | Yes (`{ deny }`) | Verified in `claude -p`; `excludePaths` supported |
+| `Read` (images / PDFs) | `tool.call` (`Read`) | No (base64 binary) | Yes (`binaryAction: "block"`) | Presidio text analyzer cannot OCR images/PDFs; default `"warn"` |
+| `Bash` output | `tool.call` (`Bash`) | Yes (`stdout` & `stderr`) | Yes (`{ deny }`) | Command already executed before output inspection |
+| `Grep` / `WebFetch` | `tool.call` (`Grep` / `WebFetch`) | Yes (`content` / `result`) | Yes (`{ deny }`) | Note: hooking `WebFetch` disables its background move |
+| MCP tool results | `tool.run` (`/^mcp__/`) | Yes (`content` blocks) | Yes (`{ deny }`) | Replaces text blocks Claude reads; binary images not OCR'd |
+| Subagent tool calls | `tool.call` / `tool.run` | Yes | Yes | Subagent tool calls fire `tool.call` / `tool.run` |
+| Classic settings hooks (for comparison) | `UserPromptSubmit` / `PostToolUse` | Prompt: **No**; Tool: Yes (`updatedToolOutput`) | Yes | Only a **mod** can mask user prompts in place |
+
+> **Important**: All gating hooks attach `.catch(...)` handlers so that timeouts or crashes fail **closed** (blocking the prompt or withholding the tool result) by default when `onError` is `"block"`.
+
+## Requirements
+
+- **Claude Code** `>= 2.1.336` (required for `$.process.open`; verify with `claude --version`)
+- **Python** `>= 3.11` and [`uv`](https://docs.astral.sh/uv/)
+- Disk space: **~243 MB** total inside `.venv`
+  - `en_core_web_sm` (3.8.0): ~15 MB
+  - `zh_core_web_sm` (3.8.0): ~76 MB
+  - `spacy` (3.8.18): ~24 MB, `phonenumbers`: ~23 MB, `presidio-analyzer` + `presidio-anonymizer`: ~3 MB, plus supporting libraries
+
+## Installation
+
+1. Clone this repository:
+
+```bash
+git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
+cd claude-code-presidio-guard
+```
+
+2. Run the setup script to create the local `.venv` and download the spaCy models:
+
+```bash
+./scripts/setup.sh
+```
+
+Or run the commands manually:
+
+```bash
+uv sync
+uv pip install \
+  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
+  https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl
+```
+
+> If you only need English (no Traditional Chinese NER), you can install `en_core_web_sm` only and set `"languages": ["en"]` in `presidio-guard.json` (~76 MB saved; regex-based Taiwan ID/ARC/UBN/phone recognizers still work in English mode).
+
+## Usage
+
+### Load for a Single Session (Recommended for Testing)
+
+No global settings are modified:
+
+```bash
+claude --plugin-dir /path/to/presidio-guard
+```
+
+Check status inside the session with `/presidio-status`, or non-interactively:
+
+```bash
+claude -p "/presidio-status" --plugin-dir /path/to/presidio-guard
+```
+
+### Project-Level Installation (Shared with a Team)
+
+Copy or symlink the plugin into your project's `.claude/skills/presidio-guard/` directory (Claude Code loads project skills-dir plugins after workspace trust is accepted). Make sure `.venv` is built or point `pythonPath` in `presidio-guard.json` (or `PRESIDIO_GUARD_PYTHON`) to a shared venv.
+
+## Configuration
+
+Place a `presidio-guard.json` file at your project root (or `.claude/presidio-guard.json`). See [`examples/presidio-guard.example.json`](./examples/presidio-guard.example.json) for a full template:
+
+```json
+{
+  "enabled": true,
+  "defaultMode": "mask",
+  "scoreThreshold": 0.4,
+  "onError": "block",
+  "binaryAction": "warn",
+  "timeoutMs": 8000,
+  "languages": ["en", "zh"],
+  "entities": {
+    "TW_NATIONAL_ID": { "enabled": true, "mode": "mask", "placeholder": "<TW_NATIONAL_ID>" },
+    "TW_ARC": { "enabled": true, "mode": "mask", "placeholder": "<TW_ARC>" },
+    "TW_UBN": { "enabled": true, "mode": "mask", "placeholder": "<TW_UBN>" },
+    "PHONE_NUMBER": { "enabled": true, "mode": "mask" },
+    "EMAIL_ADDRESS": { "enabled": true, "mode": "mask" },
+    "CREDIT_CARD": { "enabled": true, "mode": "mask" },
+    "IP_ADDRESS": { "enabled": true, "mode": "mask" },
+    "API_KEY": { "enabled": true, "mode": "mask" },
+    "PRIVATE_KEY": { "enabled": true, "mode": "block" },
+    "ENV_SECRET": { "enabled": true, "mode": "mask" },
+    "PERSON": { "enabled": false, "mode": "mask" }
+  },
+  "allowlist": {
+    "values": ["127.0.0.1", "0.0.0.0"],
+    "regexes": ["^192\\.168\\.\\d+\\.\\d+$", "@example\\.invalid$"]
+  },
+  "excludePaths": ["tests/fixtures/"]
+}
+```
+
+### Environment Variables
+
+- `PRESIDIO_GUARD_PYTHON`: override Python executable path (defaults to `<pluginRoot>/.venv/bin/python`)
+- `PRESIDIO_GUARD_CONFIG`: override path to `presidio-guard.json`
+- `PRESIDIO_GUARD_LOG`: optional path to write JSONL scan/latency audit entries (logs entity types and timing only, never raw secret values)
+
+## Running Tests & Benchmarks
+
+```bash
+# 1. Python unit & persistent worker integration tests (53 tests)
+uv run pytest -v
+
+# 2. Validate Claude Code plugin manifest and static hook analysis
+claude plugin validate .
+
+# 3. Claude Code mod automated tests (12 tests, no network or LLM calls)
+claude plugin test .
+
+# 4. Detection accuracy & latency benchmark
+uv run python scripts/benchmark.py
+```
+
+### Measured Performance (Apple Silicon Mac, Claude Code v2.1.337)
+
+| Metric | Measured Result |
+| --- | --- |
+| One-shot Python spawn + load (for comparison) | ~1,941 ms per call |
+| Persistent worker warmup (`session.start`) | ~700–1,240 ms once per session |
+| Warm short-text scan (Presidio) | median **3.0 ms** (min 2.1 ms) |
+| Mod end-to-end round-trip (`prompt` / `Read` / `Bash`) | **6–15 ms** (IPC overhead ~1–2 ms) |
+| First Chinese NER call in a session | ~115–124 ms |
+| Large CSV (14,795 chars, 1,000 findings) | **539 ms** |
+| Synthetic corpus accuracy (18 sentences, 21 entities) | **19/21 (90.5%)**, **0 false positives** |
+
+## Known Limitations
+
+- **Unstructured / colloquial secrets & spoken numbers**: phrases like `"資料庫密碼是 MyP@ssword"` (no `KEY=value` syntax) or Chinese-numeral phone numbers (`零九一二三四五六七八`) are not detected.
+- **Chinese person names (`PERSON`)**: disabled by default because `zh_core_web_sm` has inconsistent recall on Chinese names and NER can over-mask code identifiers or library names. Enable `"PERSON": { "enabled": true }` if you want English/Chinese NER on prose documents.
+- **Images, PDFs, and screenshots**: text Presidio cannot inspect binary or base64 image/PDF payloads. Set `"binaryAction": "block"` if you want strict blocking on binary `Read` calls.
+- **Tool side effects & local transcripts**: `tool.call` inspects tool output *after* a command runs (e.g., `Bash` still executed on your machine; blocking only withholds the result from Claude). Blocked prompts or raw files on disk are not erased by this mod.
+- **Local telemetry / earlier hooks**: hooks in managed settings or OpenTelemetry spans captured before rewrite may observe original values.
+
+## Project Structure
+
+```text
+.
+├── .claude-plugin/plugin.json        # Claude Code plugin manifest & userConfig
+├── hooks/
+│   ├── hooks.json                    # Registers ./register.ts as the mod module
+│   ├── register.ts                   # Mod hooks & /presidio-status command
+│   ├── client.ts                     # Persistent $.process.open JSON-lines client
+│   ├── config.ts                     # Policy loader (project JSON + userConfig + env)
+│   └── redact.ts                     # Formatting & path exclusion helpers
+├── server/
+│   ├── server.py                     # Persistent Presidio stdin/stdout worker
+│   ├── config.py                     # Policy evaluation, thresholds, allowlist
+│   └── recognizers.py                # Taiwan ID/ARC/UBN/Phone + API/PEM/.env recognizers
+├── tests/
+│   ├── mod/presidio-guard.test.ts    # `claude plugin test` integration suite
+│   ├── python/                       # `pytest` unit & worker integration tests
+│   └── fixtures/corpus.jsonl         # Synthetic accuracy evaluation corpus
+├── examples/
+│   ├── presidio-guard.example.json   # Full example configuration
+│   └── demo-project/                 # Synthetic fixtures for `claude -p` verification
+└── scripts/
+    ├── setup.sh                      # One-step uv + spaCy model installer
+    └── benchmark.py                  # Cold vs warm latency & corpus evaluator
+```
+
+## License
+
+[MIT](./LICENSE)

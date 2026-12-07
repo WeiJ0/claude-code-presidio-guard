@@ -1,0 +1,11 @@
+# Customer Support Ticket (Synthetic Fake Data)
+
+Customer ID (Taiwan National ID): A123456789
+Resident Certificate (ARC): A800000014
+Mobile: 0912-345-678
+Office Phone: (02) 2345-6789
+Company UBN (統編): 04595257
+Email: demo.user@example.org
+Build Version: v2.1.337 (build 0912345678)
+Order Number: 20261207
+Localhost: 127.0.0.1

@@ -1,0 +1,23 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Generated Claude Code mod types & local logs
+.claude-plugin/types/
+.claude/settings.local.json
+*.log
+*.jsonl.out
+presidio-guard.log.jsonl
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

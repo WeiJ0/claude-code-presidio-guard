@@ -1,0 +1,210 @@
+# Presidio Guard for Claude Code
+
+[English](./README.md)
+
+這是一個結合 [Microsoft Presidio](https://presidio.dataprivacystack.org/) 的 [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview)，會在內容送往模型**之前**自動偵測敏感個資與開發者機密，並依照設定進行**遮蔽（mask）**或**擋下（block）**。
+
+> **縱深防禦提醒**：本 mod 只是多一層本機保護，無法保證 100% 零外洩。規則比對與 NER 模型仍可能漏抓（例如口語描述的密碼）或誤判。請務必搭配正常的密鑰管理、Claude Code 權限規則與敏感檔案拒絕規則一起使用。
+
+## 功能特色
+
+- **送出模型前即攔截與改寫**：
+  - 使用者輸入的 prompt（`prompt.submit`）— 原地遮蔽或直接擋下
+  - Slash command 參數（`command.run`）與 skill 展開內容（`skill.prompt`）
+  - `@file` 檔案提及、IDE 開啟/選取檔案內容、nested memory 與 MCP 資源附件（`prompt.attachment`）
+  - 內建工具輸出：`Read`（文字檔）、`Bash`（`stdout` 與 `stderr`）、`Grep`、`WebFetch`（`tool.call`）
+  - MCP 工具回傳（`tool.run`，以 `/^mcp__/` 比對）
+- **Presidio 內建 + 台灣格式與開發者金鑰自訂 Recognizer**：
+  - Presidio 內建：`EMAIL_ADDRESS`、`PHONE_NUMBER`、`CREDIT_CARD`、`IP_ADDRESS`、`IBAN_CODE`、選用 `PERSON`
+  - `TW_NATIONAL_ID`：台灣國民身分證字號（`[A-Z][12]\d{8}`），含內政部檢查碼驗證
+  - `TW_ARC`：台灣外來人口統一證號，同時支援新式（`[A-Z][89]\d{8}`）與舊式（`[A-Z][A-D]\d{8}`）檢查碼驗證
+  - `TW_UBN`：台灣統一編號（8 碼），採用財政部 2023 年改制後的 `% 5` 檢查碼 + 上下文/CSV 欄位表頭檢查，避免與訂單編號、日期撞號
+  - `PHONE_NUMBER`（台灣）：手機（`09xx-xxx-xxx`、`+886 9xx...`、`09xxxxxxxx`）與市話（`(02) 2345-6789`、`04-2345-6789`、`037-123-456`、`+886-2-...`），自動抑制 `build 0912345678`、單號等技術前綴誤判
+  - `API_KEY`：Anthropic（`sk-ant-`）、OpenAI（`sk-`、`sk-proj-`）、AWS（`AKIA`/`ASIA`）、GitHub（`ghp_`/`github_pat_`）、GitLab（`glpat-`）、Stripe、Slack、Google（`AIza`）、HuggingFace、npm、PyPI、JWT
+  - `PRIVATE_KEY`：PEM 私鑰區塊（預設模式為 `block` 直接擋下）
+  - `ENV_SECRET`：`.env` 或設定檔中 `KEY=value` 形式的密碼/權杖（以 Shannon 熵值與佔位符過濾降低誤判）
+- **彈性政策設定**：可分實體指定 `mask`（換成 `<TW_NATIONAL_ID>` 等標記）或 `block`、自訂取代標記、設定信心門檻、設定精確值與 regex allowlist（放行專案測試假號碼），以及設定 Presidio 異常時要擋下（預設 `onError: "block"`，fail-closed）或放行（`"allow"`）。
+- **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。啟動暖機一次約 0.7 秒，之後單次掃描來回約 **6–15 ms**。
+- **即時狀態指令**：在對話中輸入 `/presidio-status` 即可檢視目前設定、常駐 worker 狀態、遮蔽/阻擋次數與延遲統計。
+
+## 運作流程
+
+```text
+  使用者 Prompt / @file / Read / Bash / Grep / WebFetch / MCP 回傳
+                                   │
+                                   ▼
+                 ┌───────────────────────────────────┐
+                 │  Claude Code Mod (hooks/*.ts)     │
+                 │  - prompt.submit / command.run    │
+                 │  - prompt.attachment / skill      │
+                 │  - tool.call / tool.run           │
+                 └─────────────────┬─────────────────┘
+                                   │ stdin/stdout JSON lines
+                                   │ ($.process.open，IPC 約 1-2 ms)
+                                   ▼
+                 ┌───────────────────────────────────┐
+                 │  常駐 Python Worker               │
+                 │  (server/server.py)               │
+                 │  - Presidio Analyzer + Anonymizer │
+                 │  - spaCy en_core_web_sm + zh      │
+                 │  - 台灣個資與金鑰自訂 Recognizer   │
+                 └─────────────────┬─────────────────┘
+                                   │
+                 ┌─────────────────┴─────────────────┐
+                 ▼                                   ▼
+        action == "block"                   action == "mask"
+     （或錯誤且設為 fail-closed）           將敏感片段替換為
+     直接擋下 prompt / 扣留工具結果       <TW_NATIONAL_ID>、<API_KEY>
+     -> 模型完全看不到原值                -> 模型只收到遮蔽後內容
+```
+
+## 攔截與改寫能力對照
+
+| 來源 | Hook / 機制 | 能否改寫（遮蔽）？ | 能否擋下？ | 說明 |
+| --- | --- | --- | --- | --- |
+| 使用者純文字 prompt | `prompt.submit` | 可以（`next({ ...e, text })`） | 可以（`{ drop }`） | 送給模型前原地替換；對話紀錄顯示遮蔽後文字 |
+| Slash command 參數 | `command.run` | 可以（`next({ ...e, args })`） | 可以（`{ text }`） | `prompt.submit` 在 `e.command` 存在時無法改寫 `text` |
+| `@file` 檔案與 IDE 附件 | `prompt.attachment` | 可以（`next({ ...e, text })`） | 可以（取代文字） | 透過 matcher 只攔檔案/資源類附件，不掃內部系統提醒（0 ms 額外負擔） |
+| Skill 展開內文 | `skill.prompt` | 可以（`next({ ...e, text })`） | 可以（取代文字） | 掃描 skill 展開後的 prompt 文字 |
+| `Read`（文字檔） | `tool.call`（`Read`） | 可以（`result.file.content`） | 可以（`{ deny }`） | 已於 `claude -p` 實測通過；支援 `excludePaths` |
+| `Read`（圖片 / PDF） | `tool.call`（`Read`） | 無法（base64 二進位） | 可以（`binaryAction: "block"`） | 純文字 Presidio 無法 OCR；預設 `"warn"` 記錄提醒 |
+| `Bash` 輸出 | `tool.call`（`Bash`） | 可以（`stdout` 與 `stderr`） | 可以（`{ deny }`） | 指令已在本機執行完畢，遮蔽/擋下保護的是送給模型的輸出 |
+| `Grep` / `WebFetch` | `tool.call`（`Grep` / `WebFetch`） | 可以（`content` / `result`） | 可以（`{ deny }`） | 掛 `WebFetch` hook 會停用其自動轉背景功能 |
+| MCP 工具回傳 | `tool.run`（`/^mcp__/`） | 可以（`content` blocks） | 可以（`{ deny }`） | 以遮蔽後文字區塊取代模型看到的結果；不 OCR 圖片 |
+| 子代理工具呼叫 | `tool.call` / `tool.run` | 可以 | 可以 | 子代理的工具呼叫同樣會觸發 `tool.call` / `tool.run` |
+| 傳統 settings hooks（對照） | `UserPromptSubmit` / `PostToolUse` | Prompt：**不行**；工具：可以（`updatedToolOutput`） | 可以 | 只有 **mod** 能在送出前改寫使用者 prompt |
+
+> **失敗預設擋下（Fail-Closed）**：所有守門 hook 皆加上 `.catch(...)`。預設 `onError: "block"` 時，若 Presidio worker 無法啟動、崩潰或逾時，會直接擋下 prompt 或扣留工具結果，不會靜默放行。
+
+## 環境需求
+
+- **Claude Code** `>= 2.1.336`（`$.process.open` 需要此版本；可用 `claude --version` 確認）
+- **Python** `>= 3.11` 與 [`uv`](https://docs.astral.sh/uv/)
+- 磁碟空間：repo 內 `.venv` 總計約 **243 MB**
+  - `en_core_web_sm`（3.8.0）：約 15 MB
+  - `zh_core_web_sm`（3.8.0）：約 76 MB
+  - `spacy`（3.8.18）：約 24 MB、`phonenumbers`：約 23 MB、`presidio-analyzer` + `presidio-anonymizer`：約 3 MB 與相依套件
+
+## 安裝步驟
+
+1. 取得本專案：
+
+```bash
+git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
+cd claude-code-presidio-guard
+```
+
+2. 執行安裝腳本（建立 repo 內的 `.venv` 並下載 spaCy 模型）：
+
+```bash
+./scripts/setup.sh
+```
+
+或手動執行：
+
+```bash
+uv sync
+uv pip install \
+  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
+  https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl
+```
+
+> 若只需要英文模型（節省約 76 MB），可只裝 `en_core_web_sm` 並在 `presidio-guard.json` 設定 `"languages": ["en"]`；以正規表示式實作的台灣身分證、居留證、統編、手機與金鑰 recognizer 仍可正常運作。
+
+## 使用方式
+
+### 單次 Session 載入（不更動全域設定，推薦測試用）
+
+```bash
+claude --plugin-dir /path/to/presidio-guard
+```
+
+在對話內輸入 `/presidio-status` 查看運作狀態，或直接用非互動模式檢查：
+
+```bash
+claude -p "/presidio-status" --plugin-dir /path/to/presidio-guard
+```
+
+### 專案層級安裝（團隊共用）
+
+將本 plugin 放入專案的 `.claude/skills/presidio-guard/`（Claude Code 會在確認信任該工作目錄後自動載入）。請確認該環境已有 `.venv`，或在 `presidio-guard.json` 設定 `pythonPath`（或環境變數 `PRESIDIO_GUARD_PYTHON`）。
+
+## 設定範例
+
+在專案根目錄建立 `presidio-guard.json`（或 `.claude/presidio-guard.json`），完整範本見 [`examples/presidio-guard.example.json`](./examples/presidio-guard.example.json)：
+
+```json
+{
+  "enabled": true,
+  "defaultMode": "mask",
+  "scoreThreshold": 0.4,
+  "onError": "block",
+  "binaryAction": "warn",
+  "timeoutMs": 8000,
+  "languages": ["en", "zh"],
+  "entities": {
+    "TW_NATIONAL_ID": { "enabled": true, "mode": "mask", "placeholder": "<TW_NATIONAL_ID>" },
+    "TW_ARC": { "enabled": true, "mode": "mask", "placeholder": "<TW_ARC>" },
+    "TW_UBN": { "enabled": true, "mode": "mask", "placeholder": "<TW_UBN>" },
+    "PHONE_NUMBER": { "enabled": true, "mode": "mask" },
+    "EMAIL_ADDRESS": { "enabled": true, "mode": "mask" },
+    "CREDIT_CARD": { "enabled": true, "mode": "mask" },
+    "IP_ADDRESS": { "enabled": true, "mode": "mask" },
+    "API_KEY": { "enabled": true, "mode": "mask" },
+    "PRIVATE_KEY": { "enabled": true, "mode": "block" },
+    "ENV_SECRET": { "enabled": true, "mode": "mask" },
+    "PERSON": { "enabled": false, "mode": "mask" }
+  },
+  "allowlist": {
+    "values": ["127.0.0.1", "0.0.0.0"],
+    "regexes": ["^192\\.168\\.\\d+\\.\\d+$", "@example\\.invalid$"]
+  },
+  "excludePaths": ["tests/fixtures/"]
+}
+```
+
+### 環境變數
+
+- `PRESIDIO_GUARD_PYTHON`：指定 Python 執行檔路徑（預設 `<pluginRoot>/.venv/bin/python`）
+- `PRESIDIO_GUARD_CONFIG`：指定自訂 `presidio-guard.json` 路徑
+- `PRESIDIO_GUARD_LOG`：若設定路徑，會寫入 JSONL 稽核與延遲紀錄（只記實體類型與耗時，不記原始機密值）
+
+## 執行測試與效能基準
+
+```bash
+# 1. Python 單元測試與常駐服務整合測試（53 項）
+uv run pytest -v
+
+# 2. 靜態檢查 plugin manifest 與 mod hooks
+claude plugin validate .
+
+# 3. Claude Code mod 自動化測試（12 項，不連網、不呼叫模型）
+claude plugin test .
+
+# 4. 偵測率與延遲基準測試
+uv run python scripts/benchmark.py
+```
+
+### 實測效能數據（Apple Silicon Mac，Claude Code v2.1.337）
+
+| 項目 | 實測結果 |
+| --- | --- |
+| 每次重新 spawn Python + 載模型（對照組） | 每次約 1,941 ms |
+| 常駐 worker 暖機（`session.start`） | 每次 session 一次，約 700–1,240 ms |
+| 暖機後短文字掃描（Presidio 本體） | 中位數 **3.0 ms**（最快 2.1 ms） |
+| Mod 端到端來回（`prompt` / `Read` / `Bash`） | **6–15 ms**（IPC 額外耗時約 1–2 ms） |
+| 該 session 首次中文 NER 呼叫 | 約 115–124 ms |
+| 14,795 字大型 CSV（含 1,000 個敏感欄位） | **539 ms** |
+| 18 句虛構測試語料（21 個預期實體） | 命中 **19/21（90.5%）**，**0 誤判** |
+
+## 已知限制
+
+- **口語密碼與國字數字**：例如「資料庫密碼是 Fake-Pa55w0rd」（非 `KEY=value` 結構）或「零九一二三四五六七八」這類非數字寫法會漏抓。
+- **中文人名（`PERSON`）**：預設關閉，因為 `zh_core_web_sm` 對中文人名召回率不穩定，且在程式碼中容易誤將變數名或套件名標成人名。若處理純文字文件需要人名偵測，可在設定中開啟 `"PERSON": { "enabled": true }`。
+- **圖片、PDF 與截圖**：純文字版 Presidio 無法辨識 base64 圖片或 PDF 內文。如需嚴格阻擋圖片/PDF 讀取，請將 `binaryAction` 設為 `"block"`。
+- **工具副作用與本機檔案**：`Bash` 等工具在 `tool.call` 取得輸出前已經在本機執行完畢，本 mod 只保護「送給模型的內容」，不會撤銷指令副作用，也不會刪除本機檔案。
+- **先於 mod 執行的紀錄**：企業 managed settings 的 hooks 或更早階段的 OpenTelemetry telemetry 仍可能看到改寫前的值。
+
+## 授權
+
+[MIT](./LICENSE)

@@ -1,0 +1,18 @@
+{"id":1,"text":"我的身分證字號是 A123456789，手機 0912-345-678。","expect":["TW_NATIONAL_ID","PHONE_NUMBER"]}
+{"id":2,"text":"新式居留證 A800000014 與舊式居留證 AC01234567。","expect":["TW_ARC","TW_ARC"]}
+{"id":3,"text":"客戶信箱 meiling@example.org，信用卡 4111111111111111。","expect":["EMAIL_ADDRESS","CREDIT_CARD"]}
+{"id":4,"text":"公司統編 04595257，請開三聯式發票，公司市話 (02) 2345-6789。","expect":["TW_UBN","PHONE_NUMBER"]}
+{"id":5,"text":"用這把 key 測試：sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKEFAKE0000","expect":["API_KEY"]}
+{"id":6,"text":"export GITHUB_TOKEN=ghp_FAKEfake0000FAKEfake0000FAKEfake00","expect":["API_KEY"]}
+{"id":7,"text":"AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE","expect":["API_KEY"]}
+{"id":8,"text":"DB_PASSWORD=Fake-Pa55w0rd-9911","expect":["ENV_SECRET"]}
+{"id":9,"text":"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0FAKEKEYDATAONLY00000000000000\n-----END RSA PRIVATE KEY-----","expect":["PRIVATE_KEY"]}
+{"id":10,"text":"訂單編號 20231115，數量 12345678 件，總價 3600 元。","expect":[]}
+{"id":11,"text":"伺服器 IP 是 203.0.113.10，port 8080。","expect":["IP_ADDRESS"]}
+{"id":12,"text":"Call support at +1 415 555 0132 or +886 912 345 678.","expect":["PHONE_NUMBER","PHONE_NUMBER"]}
+{"id":13,"text":"小寫身分證 a123456789 也要擋嗎","expect":["TW_NATIONAL_ID"]}
+{"id":14,"text":"版本 v2.1.337，build 0912345678 已上線。","expect":[]}
+{"id":15,"text":"commit a1b2c3d4e5f6 修好了錯誤檢查碼 B234567897 的問題","expect":[]}
+{"id":16,"text":"他的手機是零九一二三四五六七八","expect":["PHONE_NUMBER"],"note":"known_miss_chinese_numerals"}
+{"id":17,"text":"資料庫密碼是 Fake-Pa55w0rd-not-real，別外流","expect":["ENV_SECRET"],"note":"known_miss_colloquial_password"}
+{"id":18,"text":"請聯絡王小明（身分證 F131104093），苗栗市話 037-123-456。","expect":["TW_NATIONAL_ID","PHONE_NUMBER"]}

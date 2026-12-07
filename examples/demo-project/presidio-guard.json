@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "defaultMode": "mask",
+  "scoreThreshold": 0.4,
+  "onError": "block",
+  "binaryAction": "warn",
+  "languages": ["en", "zh"],
+  "entities": {
+    "TW_NATIONAL_ID": { "enabled": true, "mode": "mask" },
+    "TW_ARC": { "enabled": true, "mode": "mask" },
+    "TW_UBN": { "enabled": true, "mode": "mask" },
+    "PHONE_NUMBER": { "enabled": true, "mode": "mask" },
+    "EMAIL_ADDRESS": { "enabled": true, "mode": "mask" },
+    "CREDIT_CARD": { "enabled": true, "mode": "mask" },
+    "IP_ADDRESS": { "enabled": true, "mode": "mask" },
+    "API_KEY": { "enabled": true, "mode": "mask" },
+    "PRIVATE_KEY": { "enabled": true, "mode": "block" },
+    "ENV_SECRET": { "enabled": true, "mode": "mask" },
+    "PERSON": { "enabled": false }
+  },
+  "allowlist": {
+    "values": ["127.0.0.1"]
+  }
+}

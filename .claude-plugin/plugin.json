@@ -1,0 +1,55 @@
+{
+  "name": "presidio-guard",
+  "version": "0.1.0",
+  "description": "Detect, mask, or block PII (including Taiwan National ID, ARC, UBN, phones) and secrets before they reach Claude using Microsoft Presidio.",
+  "author": {
+    "name": "Aiden"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/WeiJ0/claude-code-presidio-guard",
+  "repository": "https://github.com/WeiJ0/claude-code-presidio-guard",
+  "engines": {
+    "claude-code": ">=2.1.336"
+  },
+  "userConfig": {
+    "defaultMode": {
+      "title": "Default Mode",
+      "type": "string",
+      "description": "Default action when sensitive data is detected (mask or block)",
+      "options": ["mask", "block"],
+      "default": "mask"
+    },
+    "onError": {
+      "title": "Error Behavior",
+      "type": "string",
+      "description": "Behavior when the Presidio worker fails or times out (block = fail-closed, allow = fail-open)",
+      "options": ["block", "allow"],
+      "default": "block"
+    },
+    "scoreThreshold": {
+      "title": "Confidence Threshold",
+      "type": "number",
+      "description": "Minimum Presidio confidence score (0.0 to 1.0) to trigger masking or blocking",
+      "default": 0.4
+    },
+    "binaryAction": {
+      "title": "Binary File Action",
+      "type": "string",
+      "description": "Action when Read returns binary content (image/PDF) that text Presidio cannot scan",
+      "options": ["warn", "allow", "block"],
+      "default": "warn"
+    },
+    "pythonPath": {
+      "title": "Python Executable Path",
+      "type": "string",
+      "description": "Optional path to Python executable with Presidio installed (defaults to <plugin>/.venv/bin/python)",
+      "default": ""
+    },
+    "configPath": {
+      "title": "Policy Config Path",
+      "type": "string",
+      "description": "Optional path to a custom presidio-guard.json policy file",
+      "default": ""
+    }
+  }
+}

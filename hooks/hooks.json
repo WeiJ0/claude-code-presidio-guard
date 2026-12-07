@@ -1,0 +1,4 @@
+{
+  "description": "Microsoft Presidio PII and secret protection hooks module",
+  "modules": ["./register.ts"]
+}

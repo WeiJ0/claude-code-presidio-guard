@@ -1,0 +1,4 @@
+# Fake private key inside a .txt file to verify presidio-guard block mode
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEA0FAKEKEYDATAONLYDONOTUSE000000000000000000000000
+-----END RSA PRIVATE KEY-----

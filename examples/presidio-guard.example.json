@@ -1,0 +1,36 @@
+{
+  "enabled": true,
+  "defaultMode": "mask",
+  "scoreThreshold": 0.4,
+  "onError": "block",
+  "binaryAction": "warn",
+  "timeoutMs": 8000,
+  "languages": ["en", "zh"],
+  "entities": {
+    "TW_NATIONAL_ID": { "enabled": true, "mode": "mask", "placeholder": "<TW_NATIONAL_ID>" },
+    "TW_ARC": { "enabled": true, "mode": "mask", "placeholder": "<TW_ARC>" },
+    "TW_UBN": { "enabled": true, "mode": "mask", "placeholder": "<TW_UBN>" },
+    "PHONE_NUMBER": { "enabled": true, "mode": "mask", "placeholder": "<PHONE_NUMBER>" },
+    "EMAIL_ADDRESS": { "enabled": true, "mode": "mask", "placeholder": "<EMAIL_ADDRESS>" },
+    "CREDIT_CARD": { "enabled": true, "mode": "mask", "placeholder": "<CREDIT_CARD>" },
+    "IP_ADDRESS": { "enabled": true, "mode": "mask", "placeholder": "<IP_ADDRESS>" },
+    "IBAN_CODE": { "enabled": true, "mode": "mask", "placeholder": "<IBAN_CODE>" },
+    "API_KEY": { "enabled": true, "mode": "mask", "placeholder": "<API_KEY>" },
+    "PRIVATE_KEY": { "enabled": true, "mode": "block" },
+    "ENV_SECRET": { "enabled": true, "mode": "mask", "placeholder": "<ENV_SECRET>" },
+    "PERSON": { "enabled": false, "mode": "mask", "placeholder": "<PERSON>" }
+  },
+  "allowlist": {
+    "values": [
+      "127.0.0.1",
+      "0.0.0.0"
+    ],
+    "regexes": [
+      "^192\\.168\\.\\d+\\.\\d+$",
+      "@example\\.invalid$"
+    ]
+  },
+  "excludePaths": [
+    "tests/fixtures/"
+  ]
+}

@@ -1,6 +1,7 @@
 import type { Child, EngineInterface } from 'claude-code'
 import type { ResolvedConfig } from './config'
 import type { Finding, ScanResult } from './redact'
+import { isSetupRunning } from './setup'
 
 type RawWorkerMessage = {
   ready?: boolean
@@ -163,6 +164,24 @@ async function pumpWorker(
 }
 
 async function startWorkerInternal($: EngineInterface, cfg: ResolvedConfig): Promise<void> {
+  if (isSetupRunning()) {
+    readyPromise = undefined
+    throw new Error('Python environment setup is in progress. Wait for /presidio-setup to finish and try again.')
+  }
+
+  let pythonExists = true
+  try {
+    pythonExists = await $.fs.exists(cfg.pythonPath)
+  } catch {
+    pythonExists = true
+  }
+  if (!pythonExists) {
+    readyPromise = undefined
+    throw new Error(
+      `Python environment not found at ${cfg.pythonPath}. Run /presidio-setup to install Presidio and spaCy models (~91 MB via uv, or /presidio-setup --en-only for ~15 MB), or set pythonPath.`,
+    )
+  }
+
   const pluginRoot = $.plugin.root
   const serverScript = `${pluginRoot}/server/server.py`
   const env: Record<string, string> = {

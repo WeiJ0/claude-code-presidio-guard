@@ -9,6 +9,7 @@ import {
   summarizeFindings,
 } from './redact'
 import type { ScanResult } from './redact'
+import { isSetupRunning, runPresidioSetup } from './setup'
 
 let savedOptions: PluginUserConfig = {}
 let cachedConfig: ResolvedConfig | undefined
@@ -67,6 +68,22 @@ async function safeScan(
 async function warmupInBackground($: EngineInterface, cwd: string): Promise<void> {
   cachedConfig = await loadConfig($, savedOptions, cwd)
   if (!cachedConfig.enabled) return
+
+  let pythonExists = false
+  try {
+    pythonExists = await $.fs.exists(cachedConfig.pythonPath)
+  } catch {
+    pythonExists = false
+  }
+
+  if (!pythonExists) {
+    $.ui.status('not set up — run /presidio-setup')
+    $.ui.toast(
+      'presidio-guard: run /presidio-setup to install Python & spaCy models (~91 MB, or --en-only ~15 MB)',
+    )
+    return
+  }
+
   try {
     await ensureWorker($, cachedConfig)
   } catch (err) {
@@ -74,18 +91,56 @@ async function warmupInBackground($: EngineInterface, cwd: string): Promise<void
   }
 }
 
-function formatStatusReport(cfg: ResolvedConfig): string {
+async function formatStatusReport($: EngineInterface, cfg: ResolvedConfig): Promise<string> {
   const s = getStats()
+  let pythonExists = false
+  try {
+    pythonExists = await $.fs.exists(cfg.pythonPath)
+  } catch {
+    pythonExists = false
+  }
   const lines = [
     `presidio-guard status`,
     `- enabled: ${cfg.enabled}`,
     `- defaultMode: ${cfg.defaultMode} | scoreThreshold: ${cfg.scoreThreshold} | onError: ${cfg.onError} | binaryAction: ${cfg.binaryAction}`,
     `- configSource: ${cfg.configSource}`,
-    `- workerRunning: ${s.workerRunning}${s.workerLoadMs !== null ? ` (load ${s.workerLoadMs}ms)` : ''}`,
+    `- python: ${cfg.pythonPath} (${cfg.pythonSource}, ${pythonExists ? 'ready' : 'not installed'})`,
+    `- workerRunning: ${s.workerRunning}${s.workerLoadMs !== null ? ` (load ${s.workerLoadMs}ms)` : ''}${isSetupRunning() ? ' [setup in progress]' : ''}`,
     `- scans: ${s.scans} | maskedItems: ${s.maskedItems} | blockedEvents: ${s.blockedEvents} | errors: ${s.errors}`,
     `- latency: last=${s.lastRoundTripMs ?? '-'}ms (presidio ${s.lastPresidioMs ?? '-'}ms), avg=${s.avgRoundTripMs ?? '-'}ms (presidio ${s.avgPresidioMs ?? '-'}ms)`,
   ]
+  if (!pythonExists) {
+    lines.push('- next step: run /presidio-setup (or /presidio-setup --en-only for English-only ~15 MB)')
+  }
   return lines.join('\n')
+}
+
+async function handleSetupCommand($: EngineInterface, args: string): Promise<string> {
+  const tokens = args.trim().split(/\s+/).filter(Boolean)
+  const enOnly = tokens.includes('--en-only')
+  const reinstall = tokens.includes('--reinstall')
+
+  let cwd = ''
+  try {
+    cwd = await $.session.cwd()
+  } catch {
+    cwd = ''
+  }
+
+  const cfg = await loadConfig($, savedOptions, cwd)
+  await closeWorker($)
+  const outcome = await runPresidioSetup($, cfg, { enOnly, reinstall })
+  if (!outcome.ok) {
+    return outcome.message
+  }
+
+  cachedConfig = await loadConfig($, savedOptions, cwd)
+  try {
+    await ensureWorker($, cachedConfig)
+  } catch (err) {
+    return `${outcome.message}\nWarning: worker warmup failed: ${String(err)}`
+  }
+  return outcome.message
 }
 
 type NotebookOutput = {
@@ -297,7 +352,7 @@ export function register(on: On, options?: PluginUserConfig): void {
   savedOptions = options ?? {}
   cachedConfig = undefined
 
-  // 1. Session lifecycle: register /presidio-status and warm up the persistent Presidio worker
+  // 1. Session lifecycle: register /presidio-status & /presidio-setup and warm up worker
   on('session.start', async ($, e, next) => {
     try {
       await $.command.register({
@@ -306,6 +361,15 @@ export function register(on: On, options?: PluginUserConfig): void {
       })
     } catch (err) {
       $.ui.log(`Failed to register /presidio-status: ${String(err)}`, { to: 'debug' })
+    }
+    try {
+      await $.command.register({
+        name: 'presidio-setup',
+        description: 'Install Presidio Python venv and spaCy models via uv into the plugin data directory',
+        argumentHint: '[--en-only] [--reinstall]',
+      })
+    } catch (err) {
+      $.ui.log(`Failed to register /presidio-setup: ${String(err)}`, { to: 'debug' })
     }
     const started = await next(e)
     void warmupInBackground($, e.cwd)
@@ -317,15 +381,20 @@ export function register(on: On, options?: PluginUserConfig): void {
     return next(e)
   })
 
-  // 2. Status slash command
+  // 2. Built-in mod slash commands
   on('command.run', { command: 'presidio-status' }, async $ => {
-    const cfg = cachedConfig ?? buildDefaultConfig($.plugin.root, savedOptions)
-    return { text: formatStatusReport(cfg), isTextDisplayOnly: true }
+    const cfg = cachedConfig ?? (await getConfig($)) ?? buildDefaultConfig($.plugin.root, savedOptions)
+    return { text: await formatStatusReport($, cfg), isTextDisplayOnly: true }
+  })
+
+  on('command.run', { command: 'presidio-setup' }, async ($, e) => {
+    const text = await handleSetupCommand($, e.args ?? '')
+    return { text, isTextDisplayOnly: true }
   })
 
   // 3. Slash command arguments (prompt.submit cannot rewrite text when e.command is set)
   on('command.run', async ($, e, next) => {
-    if (e.command === 'presidio-status' || !e.args || !e.args.trim()) {
+    if (e.command === 'presidio-status' || e.command === 'presidio-setup' || !e.args || !e.args.trim()) {
       return next(e)
     }
     const outcome = await safeScan($, e.args, `command /${e.command}`)

@@ -25,7 +25,7 @@
   - `ENV_SECRET`：`.env` 或設定檔中 `KEY=value` 形式的密碼/權杖（以 Shannon 熵值與佔位符過濾降低誤判）
 - **彈性政策設定**：可分實體指定 `mask`（換成 `<TW_NATIONAL_ID>` 等標記）或 `block`、自訂取代標記、設定信心門檻、設定精確值與 regex allowlist（放行專案測試假號碼），以及設定 Presidio 異常時要擋下（預設 `onError: "block"`，fail-closed）或放行（`"allow"`）。
 - **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。每次 session 暖機約 0.67 秒（含啟動程序 wall 約 1.19 秒），暖機後短文字掃描來回約 **4–11 ms**。
-- **即時狀態指令**：在對話中輸入 `/presidio-status` 即可檢視目前設定、常駐 worker 狀態、遮蔽/阻擋次數與延遲統計。
+- **內建指令**：常駐安裝後執行一次 `/presidio-setup` 在 plugin 專屬資料目錄建置 Python 環境（支援 `--en-only`），並可用 `/presidio-status` 檢視目前設定、常駐 worker 狀態、遮蔽/阻擋次數與延遲統計。
 
 ## 運作流程
 
@@ -88,6 +88,32 @@
 
 ## 安裝步驟
 
+### 常駐安裝（推薦，所有專案生效）
+
+確認本機已安裝 [`uv`](https://docs.astral.sh/uv/)，在 Claude Code 內執行以下兩行即可常駐安裝：
+
+```text
+/plugin marketplace add WeiJ0/claude-code-presidio-guard
+/plugin install presidio-guard@presidio-guard
+```
+
+裝好後在 Claude Code 裡執行一次環境初始化：
+
+```text
+/presidio-setup
+```
+
+- `/presidio-setup` 會透過 `uv` 在 Claude Code 的 plugin 持久資料目錄（`CLAUDE_PLUGIN_DATA/.venv`，升級 plugin 版本時不會被清掉）建立 Python 虛擬環境，並下載 `en_core_web_sm` + `zh_core_web_sm`（共約 91 MB）。
+- 若只需要英文模型（約 15 MB，可省下約 76 MB；以正規表示式實作的台灣身分證、居留證、統編、手機與金鑰 recognizer 仍可正常運作），可改執行 `/presidio-setup --en-only`。
+- **不會在背景自動下載大檔**：在還沒執行 `/presidio-setup` 之前，啟動時會顯示提示，掃描會照 `onError`（預設 `"block"`）擋下並明確提示你先跑 `/presidio-setup`，不會默默放行。
+- 執行 `/presidio-status` 即可確認環境與 worker 運作正常。
+
+> 習慣在終端機安裝也可以：`claude plugin marketplace add WeiJ0/claude-code-presidio-guard && claude plugin install presidio-guard@presidio-guard`，接著進 Claude Code 跑 `/presidio-setup`。
+
+### 試用或本機開發（`--plugin-dir`）
+
+若只想在單次 session 試用或本機開發，不更動全域設定：
+
 1. 取得本專案：
 
 ```bash
@@ -95,40 +121,45 @@ git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
 cd claude-code-presidio-guard
 ```
 
-2. 執行安裝腳本（建立 repo 內的 `.venv` 並下載 spaCy 模型）：
+2. 執行安裝腳本（在 repo 內建立 `.venv` 並下載 spaCy 模型）：
 
 ```bash
 ./scripts/setup.sh
 ```
 
-或手動執行：
+3. 單次載入：
 
 ```bash
-uv sync
-uv pip install \
-  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
-  https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl
+claude --plugin-dir /path/to/claude-code-presidio-guard
 ```
 
-> 若只需要英文模型（節省約 76 MB），可只裝 `en_core_web_sm` 並在 `presidio-guard.json` 設定 `"languages": ["en"]`；以正規表示式實作的台灣身分證、居留證、統編、手機與金鑰 recognizer 仍可正常運作。
-
-## 使用方式
-
-### 單次 Session 載入（不更動全域設定，推薦測試用）
+在對話內輸入 `/presidio-status` 查看狀態，或用非互動模式檢查：
 
 ```bash
-claude --plugin-dir /path/to/presidio-guard
+claude -p "/presidio-status" --plugin-dir /path/to/claude-code-presidio-guard
 ```
 
-在對話內輸入 `/presidio-status` 查看運作狀態，或直接用非互動模式檢查：
+### 專案層級共用（團隊 repo）
 
-```bash
-claude -p "/presidio-status" --plugin-dir /path/to/presidio-guard
+若想讓整個團隊 clone 專案時自動帶出這個 plugin，可在專案的 `.claude/settings.json` 宣告：
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "presidio-guard": {
+      "source": {
+        "source": "github",
+        "repo": "WeiJ0/claude-code-presidio-guard"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "presidio-guard@presidio-guard": true
+  }
+}
 ```
 
-### 專案層級安裝（團隊共用）
-
-將本 plugin 放入專案的 `.claude/skills/presidio-guard/`（Claude Code 會在確認信任該工作目錄後自動載入）。請確認該環境已有 `.venv`，或在 `presidio-guard.json` 設定 `pythonPath`（或環境變數 `PRESIDIO_GUARD_PYTHON`）。
+團隊成員信任工作目錄後，執行一次 `/presidio-setup` 即可。
 
 ## 設定範例
 
@@ -179,7 +210,7 @@ uv run pytest -v
 # 2. 靜態檢查 plugin manifest 與 mod hooks
 claude plugin validate .
 
-# 3. Claude Code mod 自動化測試（16 項，不連網、不呼叫模型）
+# 3. Claude Code mod 自動化測試（19 項，不連網、不呼叫模型）
 claude plugin test .
 
 # 4. 偵測率與延遲基準測試

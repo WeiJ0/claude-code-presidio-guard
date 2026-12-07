@@ -37,6 +37,8 @@ export type ResolvedConfig = {
   binaryAction: BinaryAction
   timeoutMs: number
   pythonPath: string
+  pythonSource: 'env' | 'config' | 'plugin-root' | 'plugin-data'
+  pluginDataDir: string
   logFile: string
   excludePaths: string[]
   languages: string[]
@@ -82,10 +84,16 @@ function asStringList(val: unknown, fallback: string[]): string[] {
 export function buildDefaultConfig(
   pluginRoot: string,
   options: PluginUserConfig = {},
+  pluginDataDir = '',
 ): ResolvedConfig {
   const defaultMode = asMode(options.defaultMode, 'mask')
   const scoreThreshold = asNumber(options.scoreThreshold, 0.4)
   const languages = ['en', 'zh']
+  const explicitPython = asString(options.pythonPath, '')
+  const fallbackPython = pluginDataDir
+    ? `${pluginDataDir}/.venv/bin/python`
+    : `${pluginRoot}/.venv/bin/python`
+
   return {
     enabled: true,
     defaultMode,
@@ -93,7 +101,9 @@ export function buildDefaultConfig(
     onError: asErrorBehavior(options.onError, 'block'),
     binaryAction: asBinaryAction(options.binaryAction, 'warn'),
     timeoutMs: 8000,
-    pythonPath: asString(options.pythonPath, `${pluginRoot}/.venv/bin/python`),
+    pythonPath: explicitPython || fallbackPython,
+    pythonSource: explicitPython ? 'config' : pluginDataDir ? 'plugin-data' : 'plugin-root',
+    pluginDataDir,
     logFile: '',
     excludePaths: [],
     languages,
@@ -118,7 +128,9 @@ export function mergeFileConfig(
   const onError = asErrorBehavior(raw.onError, base.onError)
   const binaryAction = asBinaryAction(raw.binaryAction, base.binaryAction)
   const timeoutMs = Math.max(500, Math.min(30000, asNumber(raw.timeoutMs, base.timeoutMs)))
-  const pythonPath = asString(raw.pythonPath, base.pythonPath)
+  const explicitFilePython = asString(raw.pythonPath, '')
+  const pythonPath = explicitFilePython || base.pythonPath
+  const pythonSource = explicitFilePython ? 'config' : base.pythonSource
   const logFile = asString(raw.logFile, base.logFile)
   const excludePaths = Array.isArray(raw.excludePaths)
     ? raw.excludePaths.filter((x): x is string => typeof x === 'string' && x.length > 0)
@@ -146,6 +158,8 @@ export function mergeFileConfig(
     binaryAction,
     timeoutMs,
     pythonPath,
+    pythonSource,
+    pluginDataDir: base.pluginDataDir,
     logFile,
     excludePaths,
     languages,
@@ -154,16 +168,54 @@ export function mergeFileConfig(
   }
 }
 
+async function resolveDefaultPython(
+  $: EngineInterface,
+  pluginRoot: string,
+  pluginDataDir: string,
+): Promise<{ pythonPath: string; pythonSource: 'plugin-root' | 'plugin-data' }> {
+  const rootPython = `${pluginRoot}/.venv/bin/python`
+  try {
+    if (await $.fs.exists(rootPython)) {
+      return { pythonPath: rootPython, pythonSource: 'plugin-root' }
+    }
+  } catch {
+    // Ignore fs errors and fall through to pluginDataDir
+  }
+
+  if (pluginDataDir) {
+    return { pythonPath: `${pluginDataDir}/.venv/bin/python`, pythonSource: 'plugin-data' }
+  }
+
+  return { pythonPath: rootPython, pythonSource: 'plugin-root' }
+}
+
 export async function loadConfig(
   $: EngineInterface,
   options: PluginUserConfig,
   cwd: string,
 ): Promise<ResolvedConfig> {
   const pluginRoot = $.plugin.root
-  let cfg = buildDefaultConfig(pluginRoot, options)
+
+  let pluginDataDir = ''
+  try {
+    const hookEnv = await $.process.hookEnv()
+    if (hookEnv && typeof hookEnv.CLAUDE_PLUGIN_DATA === 'string') {
+      pluginDataDir = hookEnv.CLAUDE_PLUGIN_DATA
+    }
+  } catch {
+    // hookEnv may be unstubbed in unit tests; fall back cleanly
+  }
+
+  let cfg = buildDefaultConfig(pluginRoot, options, pluginDataDir)
+
+  // If userConfig didn't pin pythonPath, prefer an existing local dev .venv over CLAUDE_PLUGIN_DATA/.venv
+  if (cfg.pythonSource !== 'config') {
+    const resolved = await resolveDefaultPython($, pluginRoot, pluginDataDir)
+    cfg = { ...cfg, pythonPath: resolved.pythonPath, pythonSource: resolved.pythonSource }
+  }
 
   const envPython = await $.env.get('PRESIDIO_GUARD_PYTHON')
-  if (envPython) cfg = { ...cfg, pythonPath: envPython }
+  if (envPython) cfg = { ...cfg, pythonPath: envPython, pythonSource: 'env' }
 
   const envLog = await $.env.get('PRESIDIO_GUARD_LOG')
   if (envLog) cfg = { ...cfg, logFile: envLog }
@@ -188,7 +240,7 @@ export async function loadConfig(
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         cfg = mergeFileConfig(cfg, parsed as Record<string, unknown>, candidate)
         // Re-apply explicit env overrides so CI/test runs take precedence
-        if (envPython) cfg = { ...cfg, pythonPath: envPython }
+        if (envPython) cfg = { ...cfg, pythonPath: envPython, pythonSource: 'env' }
         if (envLog) cfg = { ...cfg, logFile: envLog }
         break
       }

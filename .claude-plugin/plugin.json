@@ -1,6 +1,6 @@
 {
   "name": "presidio-guard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Detect, mask, or block PII (including Taiwan National ID, ARC, UBN, phones) and secrets before they reach Claude using Microsoft Presidio.",
   "author": {
     "name": "Aiden"
@@ -42,7 +42,7 @@
     "pythonPath": {
       "title": "Python Executable Path",
       "type": "string",
-      "description": "Optional path to Python executable with Presidio installed (defaults to <plugin>/.venv/bin/python)",
+      "description": "Optional path to Python executable with Presidio installed (defaults to plugin .venv or CLAUDE_PLUGIN_DATA/.venv created by /presidio-setup)",
       "default": ""
     },
     "configPath": {

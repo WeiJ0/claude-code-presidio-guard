@@ -1,0 +1,17 @@
+{
+  "name": "presidio-guard",
+  "description": "Presidio Guard marketplace for Claude Code — detect, mask, or block PII and developer secrets locally with Microsoft Presidio.",
+  "owner": {
+    "name": "WeiJ0",
+    "url": "https://github.com/WeiJ0/claude-code-presidio-guard"
+  },
+  "plugins": [
+    {
+      "name": "presidio-guard",
+      "source": "./",
+      "description": "Detect, mask, or block PII (including Taiwan National ID, ARC, UBN, phones) and secrets before they reach Claude using Microsoft Presidio.",
+      "category": "security",
+      "tags": ["pii", "secrets", "presidio", "taiwan", "privacy", "security"]
+    }
+  ]
+}

@@ -14,15 +14,26 @@ function setupMockWorker(
     files?: Record<string, string>
     failOpen?: boolean
     exitOnSend?: boolean
+    missingPython?: boolean
+    pluginDataDir?: string
+    onOpen?: (argv: readonly string[]) => void
   } = {},
 ) {
   mock.clock(on, { now: 1000 })
   mock.env(on, {})
 
   const files = opts.files ?? {}
-  on('fs.exists', ($, e) => ({
-    value: Object.keys(files).some(k => e.path.endsWith(k)),
-  }))
+  const pluginDataDir = opts.pluginDataDir ?? ''
+  const hookEnvVal: Record<string, string> = pluginDataDir ? { CLAUDE_PLUGIN_DATA: pluginDataDir } : {}
+  on('process.hookEnv', () => ({ value: hookEnvVal }))
+  on('fs.exists', ($, e) => {
+    if (e.path.endsWith('/.venv/bin/python')) {
+      if (opts.missingPython) return { value: false }
+      if (pluginDataDir && !e.path.startsWith(pluginDataDir)) return { value: false }
+      return { value: true }
+    }
+    return { value: Object.keys(files).some(k => e.path.endsWith(k)) }
+  })
   on('fs.read', ($, e) => {
     const match = Object.keys(files).find(k => e.path.endsWith(k))
     return { value: match ? (files[match] ?? '') : '' }
@@ -31,6 +42,7 @@ function setupMockWorker(
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.log', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
 
   if (opts.failOpen) {
     on('process.open', () => ({ deny: 'python not found' }))
@@ -51,7 +63,10 @@ function setupMockWorker(
     }
   }
 
-  on('process.open', () => ({ value: { token: 'mock-child' as never, pid: 12345 } }))
+  on('process.open', ($, e) => {
+    opts.onOpen?.(e.argv)
+    return { value: { token: 'mock-child' as never, pid: 12345 } }
+  })
   on('process.close', () => {
     pushPiece({ exit: { code: 0, signal: null } })
     return { value: undefined }
@@ -440,4 +455,91 @@ test('masks text inside Read parts (PDF pages) and respects binaryAction', async
   expect(res.deny).toBeUndefined()
   const pages = (res.result as { pages: Array<{ text: string }> }).pages
   expect(pages[0]?.text).toBe('Customer <TW_NATIONAL_ID>')
+})
+
+test('blocks with actionable /presidio-setup message when Python venv is not installed', async ($, on) => {
+  setupMockWorker(on, defaultResponder, {
+    missingPython: true,
+    pluginDataDir: '/mock-data/presidio-guard',
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+
+  const res = await $.prompt.submit({
+    text: 'Check A123456789',
+    wait: false,
+    origin: { kind: 'composer' },
+  })
+  expect(res.drop).toContain('/presidio-setup')
+  expect(res.drop).toContain('/mock-data/presidio-guard/.venv/bin/python')
+})
+
+test('/presidio-setup installs venv into CLAUDE_PLUGIN_DATA and supports --en-only', async ($, on) => {
+  const ranCommands: Array<{ argv: readonly string[]; env?: Record<string, string> }> = []
+  let installed = false
+
+  mock.clock(on, { now: 1000 })
+  mock.env(on, {})
+  on('process.hookEnv', () => ({
+    value: { CLAUDE_PLUGIN_DATA: '/mock-data/presidio-guard' },
+  }))
+  on('fs.exists', ($, e) => ({
+    value: installed && e.path === '/mock-data/presidio-guard/.venv/bin/python',
+  }))
+  on('fs.read', () => ({ value: '' }))
+  on('session.cwd', () => ({ value: '/demo-project' }))
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', ($, e) => {
+    ranCommands.push({ argv: e.argv, env: e.init?.env })
+    if (e.argv[0] === 'uv' && e.argv[1] === 'sync') {
+      installed = true
+    }
+    if (e.argv[0] === '/mock-data/presidio-guard/.venv/bin/python') {
+      return {
+        value: { exitCode: 0, stdout: 'en\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+      }
+    }
+    return {
+      value: { exitCode: 0, stdout: 'uv 0.11.6\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }
+  })
+  on('process.open', () => ({ value: { token: 'mock-child' as never, pid: 99 } }))
+  on('process.close', () => ({ value: undefined }))
+  on('process.read', () => ({
+    value: {
+      stream: 'stdout',
+      text: JSON.stringify({ ready: true, loadMs: 25, languages: ['en'] }) + '\n',
+    },
+  }))
+
+  const answer = await $.command.run({ command: 'presidio-setup', args: '--en-only' } as never)
+  expect(answer.text).toContain('presidio-guard setup complete!')
+  expect(answer.text).toContain('/mock-data/presidio-guard/.venv')
+  expect(ranCommands[1]?.argv).toContain('sync')
+  expect(ranCommands[1]?.env?.UV_PROJECT_ENVIRONMENT).toBe('/mock-data/presidio-guard/.venv')
+  // --en-only should install only en_core_web_sm (not zh_core_web_sm)
+  const pipArgs = ranCommands[2]?.argv.join(' ') ?? ''
+  expect(pipArgs).toContain('en_core_web_sm')
+  expect(pipArgs).not.toContain('zh_core_web_sm')
+})
+
+test('uses CLAUDE_PLUGIN_DATA/.venv when plugin root has no .venv (marketplace install)', async ($, on) => {
+  let openedArgv: readonly string[] = []
+  setupMockWorker(on, defaultResponder, {
+    pluginDataDir: '/mock-data/presidio-guard',
+    onOpen: argv => {
+      openedArgv = argv
+    },
+  })
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+
+  const res = await $.prompt.submit({
+    text: 'ID A123456789',
+    wait: false,
+    origin: { kind: 'composer' },
+  })
+  expect(res.text).toBe('ID <TW_NATIONAL_ID>')
+  expect(openedArgv[0]).toBe('/mock-data/presidio-guard/.venv/bin/python')
 })

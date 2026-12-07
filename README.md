@@ -25,7 +25,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
   - `ENV_SECRET`: `.env` / config `KEY=value` secret assignments with Shannon entropy & placeholder filtering
 - **Per-entity policy**: configure `mask` (e.g. `<TW_NATIONAL_ID>`) or `block` independently per entity, customize placeholders, tune confidence thresholds, define exact/regex allowlists, and control fail-closed (`onError: "block"`, default) vs fail-open behavior.
 - **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~4–11 ms warm short-text round-trip after ~0.67 s model load / ~1.19 s worker startup).
-- **Live status command**: run `/presidio-status` inside Claude Code to inspect active policy, worker health, scan counts, and latency.
+- **Built-in slash commands**: run `/presidio-setup` once after permanent install to build the Python venv inside the plugin data directory (`--en-only` supported), and `/presidio-status` to inspect active policy, worker health, scan counts, and latency.
 
 ## How It Works
 
@@ -88,6 +88,32 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
 
 ## Installation
 
+### Permanent Install via Plugin Marketplace (Recommended)
+
+Install once in Claude Code so `presidio-guard` protects all of your projects automatically (requires [`uv`](https://docs.astral.sh/uv/) on your `PATH`):
+
+```text
+/plugin marketplace add WeiJ0/claude-code-presidio-guard
+/plugin install presidio-guard@presidio-guard
+```
+
+Then run the one-time environment setup inside Claude Code (or start a new session and run it):
+
+```text
+/presidio-setup
+```
+
+- `/presidio-setup` uses `uv` to create a persistent Python virtual environment in Claude Code's plugin data directory (`CLAUDE_PLUGIN_DATA/.venv`, preserved across plugin updates) and downloads `en_core_web_sm` + `zh_core_web_sm` (~91 MB total).
+- For an English-only install (~15 MB, saves ~76 MB; regex-based Taiwan ID/ARC/UBN/phone recognizers still work), run `/presidio-setup --en-only`.
+- Nothing is downloaded automatically in the background. Until `/presidio-setup` completes, scans follow `onError` (`"block"` by default) and remind you to run `/presidio-setup`.
+- You can verify everything is active with `/presidio-status`.
+
+> Prefer shell CLI commands? Run `claude plugin marketplace add WeiJ0/claude-code-presidio-guard && claude plugin install presidio-guard@presidio-guard`, then start Claude Code and run `/presidio-setup`.
+
+### Try Once or Local Development (`--plugin-dir`)
+
+To test without installing globally or to develop locally:
+
 1. Clone this repository:
 
 ```bash
@@ -95,42 +121,45 @@ git clone https://github.com/WeiJ0/claude-code-presidio-guard.git
 cd claude-code-presidio-guard
 ```
 
-2. Run the setup script to create the local `.venv` and download the spaCy models:
+2. Run the setup script to create a local `.venv` and download the spaCy models:
 
 ```bash
 ./scripts/setup.sh
 ```
 
-Or run the commands manually:
+3. Load the mod for a single session without modifying global settings:
 
 ```bash
-uv sync
-uv pip install \
-  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
-  https://github.com/explosion/spacy-models/releases/download/zh_core_web_sm-3.8.0/zh_core_web_sm-3.8.0-py3-none-any.whl
-```
-
-> If you only need English (no Traditional Chinese NER), you can install `en_core_web_sm` only and set `"languages": ["en"]` in `presidio-guard.json` (~76 MB saved; regex-based Taiwan ID/ARC/UBN/phone recognizers still work in English mode).
-
-## Usage
-
-### Load for a Single Session (Recommended for Testing)
-
-No global settings are modified:
-
-```bash
-claude --plugin-dir /path/to/presidio-guard
+claude --plugin-dir /path/to/claude-code-presidio-guard
 ```
 
 Check status inside the session with `/presidio-status`, or non-interactively:
 
 ```bash
-claude -p "/presidio-status" --plugin-dir /path/to/presidio-guard
+claude -p "/presidio-status" --plugin-dir /path/to/claude-code-presidio-guard
 ```
 
-### Project-Level Installation (Shared with a Team)
+### Project-Level Sharing (Team Repository)
 
-Copy or symlink the plugin into your project's `.claude/skills/presidio-guard/` directory (Claude Code loads project skills-dir plugins after workspace trust is accepted). Make sure `.venv` is built or point `pythonPath` in `presidio-guard.json` (or `PRESIDIO_GUARD_PYTHON`) to a shared venv.
+To enable the plugin for everyone cloning a repository, declare the marketplace and plugin in your project's `.claude/settings.json`:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "presidio-guard": {
+      "source": {
+        "source": "github",
+        "repo": "WeiJ0/claude-code-presidio-guard"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "presidio-guard@presidio-guard": true
+  }
+}
+```
+
+Each collaborator accepts the workspace trust dialog and runs `/presidio-setup` once.
 
 ## Configuration
 
@@ -181,7 +210,7 @@ uv run pytest -v
 # 2. Validate Claude Code plugin manifest and static hook analysis
 claude plugin validate .
 
-# 3. Claude Code mod automated tests (16 tests, no network or LLM calls)
+# 3. Claude Code mod automated tests (19 tests, no network or LLM calls)
 claude plugin test .
 
 # 4. Detection accuracy & latency benchmark
@@ -212,10 +241,13 @@ uv run python scripts/benchmark.py
 
 ```text
 .
-├── .claude-plugin/plugin.json        # Claude Code plugin manifest & userConfig
+├── .claude-plugin/
+│   ├── plugin.json                   # Claude Code plugin manifest & userConfig
+│   └── marketplace.json              # Self-hosted plugin marketplace catalog
 ├── hooks/
 │   ├── hooks.json                    # Registers ./register.ts as the mod module
-│   ├── register.ts                   # Mod hooks & /presidio-status command
+│   ├── register.ts                   # Mod hooks, /presidio-setup & /presidio-status
+│   ├── setup.ts                      # One-time uv venv & spaCy model setup into CLAUDE_PLUGIN_DATA
 │   ├── client.ts                     # Persistent $.process.open JSON-lines client
 │   ├── config.ts                     # Policy loader (project JSON + userConfig + env)
 │   └── redact.ts                     # Formatting & path exclusion helpers

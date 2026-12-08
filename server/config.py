@@ -26,7 +26,7 @@ DEFAULT_ENTITIES: list[str] = [
 
 # PRIVATE_KEY blocks by default because a masked placeholder still tells the model a key was
 # there and partial keys are easy to miss; defaultMode cannot relax it, only a per-entity "mode"
-# override can (a scoreThreshold of 0.9 or more also drops body-only key matches).
+# override can (a scoreThreshold above 0.9 also drops body-only key matches).
 DEFAULT_ENTITY_CONFIGS: dict[str, dict[str, Any]] = {
     "TW_NATIONAL_ID": {"enabled": True, "mode": "mask", "placeholder": "<TW_NATIONAL_ID>"},
     "TW_ARC": {"enabled": True, "mode": "mask", "placeholder": "<TW_ARC>"},

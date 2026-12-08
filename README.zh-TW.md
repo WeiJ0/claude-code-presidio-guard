@@ -256,7 +256,7 @@ uv run python scripts/benchmark.py
 - **原始碼裡的金鑰本體開頭字串**：內容含有私鑰本體開頭的 base64（例如測試檔裡以 `MIIE` 開頭的範例 RSA 金鑰本體）也會被當成私鑰擋下。處理方式同上。
 - **沒有可辨識特徵的金鑰片段**：金鑰中段的幾行（沒有 `BEGIN`／`END` 行，也不是本體第一行），以及加密私鑰被截掉 `BEGIN`、`Proc-Type`／`DEK-Info` 後只剩的密文，看起來和一般 base64 一樣，偵測不到。
 - **行首有前綴或縮排的金鑰尾段**：金鑰尾段（base64 行加 `END` 行、沒有 `BEGIN`）只有在每行都從行首開始、用一般 `\n` 換行時才認得出來。加了行號或標記的輸出（`cat -n`、`grep -n`、`diff` 的 `+` 行）、YAML 或其他縮排、`>` 引用、JSON 轉義的 `\n`、行尾空白、只有 `\r` 換行，都會讓尾段偵測失效。
-- **會削弱私鑰偵測的設定**：除了明確設定 `entities.PRIVATE_KEY.mode`，把 `scoreThreshold`（或 `entities.PRIVATE_KEY.threshold`）設到 0.9 以上，也會關掉金鑰本體偵測，因為只有本體時的分數是 0.9。
+- **會削弱私鑰偵測的設定**：除了明確設定 `entities.PRIVATE_KEY.mode`，把 `scoreThreshold`（或 `entities.PRIVATE_KEY.threshold`）設成高於 0.9，也會關掉金鑰本體偵測，因為只有本體時的分數是 0.9。
 - **其他金鑰格式**：PGP 私鑰區塊、PuTTY `.ppk` 檔不偵測；加密私鑰只剩 `Proc-Type` 行、`BEGIN` 和 `END` 行都不在時的密文也不偵測。
 - **大量工具輸出只掃描一部分**：工具輸出超過約 30 KB 時，Claude Code 只把前約 2 KB 的預覽交給 hook，後面的內容不會被掃描（完整輸出會存在本機的 tool-results 檔案）。
 - **大量輸出很慢**：約 100 KB 要 2 秒；約 500 KB 要 10 秒左右，會超過預設 8 秒的 `timeoutMs`（預設會擋下，設 `onError: "allow"` 時會原文放行）；超過 1 MB 會掃描失敗、回報錯誤。

@@ -24,9 +24,9 @@ DEFAULT_ENTITIES: list[str] = [
     "PERSON",
 ]
 
-# Built-in defaults per entity: mask everything except PRIVATE_KEY (blocked by default?
-# Wait: defaultMode is "mask" across entities unless overridden so out-of-the-box masking works
-# smoothly, while users can flip any entity like PRIVATE_KEY or API_KEY to "block".)
+# PRIVATE_KEY blocks by default because a masked placeholder still tells the model a key was
+# there and partial keys are easy to miss; defaultMode cannot relax it, only a per-entity "mode"
+# override can (a scoreThreshold of 0.9 or more also drops body-only key matches).
 DEFAULT_ENTITY_CONFIGS: dict[str, dict[str, Any]] = {
     "TW_NATIONAL_ID": {"enabled": True, "mode": "mask", "placeholder": "<TW_NATIONAL_ID>"},
     "TW_ARC": {"enabled": True, "mode": "mask", "placeholder": "<TW_ARC>"},
@@ -82,10 +82,14 @@ class GuardPolicy:
             return rule.placeholder
         return f"<{entity_type}>"
 
-    def is_allowlisted(self, matched_text: str) -> bool:
+    def is_allowlisted(self, matched_text: str, use_regexes: bool = True) -> bool:
+        # Regexes are skipped for private keys: a search over a multi-line key span can hit by
+        # chance, and allowlisting a real key should take an exact value, not a pattern.
         stripped = matched_text.strip()
         if matched_text in self.allowlist_values or stripped in self.allowlist_values:
             return True
+        if not use_regexes:
+            return False
         return any(rx.search(matched_text) for rx in self.allowlist_regexes)
 
     @classmethod
@@ -106,10 +110,11 @@ class GuardPolicy:
         # Start from defaults, then apply overrides
         entities: dict[str, EntityRule] = {}
         for name, default_cfg in DEFAULT_ENTITY_CONFIGS.items():
-            # If user explicitly set defaultMode, inherit unless entity overrides
+            # defaultMode may only tighten a built-in default, never loosen it: the hook always
+            # sends defaultMode, so letting it override would turn PRIVATE_KEY's block into mask.
             mode_val: Mode = default_cfg["mode"]
             if "defaultMode" in data and name not in (data.get("entities") or {}):
-                mode_val = default_mode
+                mode_val = "block" if "block" in (mode_val, default_mode) else "mask"
             entities[name] = EntityRule(
                 enabled=bool(default_cfg["enabled"]),
                 mode=mode_val,

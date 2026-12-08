@@ -158,11 +158,18 @@ class PresidioService:
         return result
 
     @staticmethod
-    def _resolve_overlaps(results: list[RecognizerResult]) -> list[RecognizerResult]:
-        """Deduplicate overlapping spans preferring higher score, then longer span."""
+    def _resolve_overlaps(
+        results: list[RecognizerResult],
+        is_block: Any = lambda _entity: False,
+    ) -> list[RecognizerResult]:
+        """Deduplicate overlapping spans preferring block-mode entities, then higher score, then longer span.
+
+        Block entities go first so a higher-scoring masked span (e.g. an email next to a key
+        body) can never swallow a private key and turn a block into a mask.
+        """
         ordered = sorted(
             results,
-            key=lambda r: (-r.score, -(r.end - r.start), r.start),
+            key=lambda r: (not is_block(r.entity_type), -r.score, -(r.end - r.start), r.start),
         )
         kept: list[RecognizerResult] = []
         for cand in ordered:
@@ -218,11 +225,13 @@ class PresidioService:
             if cleaned.score < pol.effective_threshold(cleaned.entity_type):
                 continue
             matched_value = text[cleaned.start : cleaned.end]
-            if pol.is_allowlisted(matched_value):
+            if pol.is_allowlisted(matched_value, use_regexes=cleaned.entity_type != "PRIVATE_KEY"):
                 continue
             filtered.append(cleaned)
 
-        resolved = self._resolve_overlaps(filtered)
+        resolved = self._resolve_overlaps(
+            filtered, lambda entity: pol.effective_mode(entity) == "block"
+        )
 
         if not resolved:
             return {

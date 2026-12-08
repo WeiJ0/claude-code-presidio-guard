@@ -21,7 +21,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
   - `TW_UBN`: Taiwan Unified Business Number (統一編號, 8 digits) with MOF 2023 mod-5 checksum + nearby/CSV-column context validation
   - `PHONE_NUMBER` (Taiwan): mobile (`09xx-xxx-xxx`, `+886 9xx...`, `09xxxxxxxx`) and landline (`(02) 2345-6789`, `04-2345-6789`, `037-123-456`, `+886-2-...`) with suppression of technical prefixes (`build 0912345678`, `order ...`)
   - `API_KEY`: Anthropic (`sk-ant-`), OpenAI (`sk-`, `sk-proj-`), AWS (`AKIA`/`ASIA`), GitHub (`ghp_`/`github_pat_`), GitLab (`glpat-`), Stripe, Slack, Google (`AIza`), HuggingFace, npm, PyPI, JWT
-  - `PRIVATE_KEY`: PEM private key blocks (blocked by default)
+  - `PRIVATE_KEY`: PEM private keys. Any block that has its `BEGIN ... PRIVATE KEY` line is blocked, whole or cut off before the `END` line (`head`, partial `Read`). When only the key body is present (no `BEGIN` line), detection covers RSA (PKCS#1 / PKCS#8), EC SEC1 P-256, Ed25519 and OpenSSH keys; body-only EC PKCS#8 (Apple `.p8`, `openssl genpkey` EC), EC SEC1 P-384 / P-521 / secp256k1, DSA, Ed448, X25519 and encrypted PKCS#8 are **not** detected. Blocked by default; see Known Limitations for the settings that weaken it
   - `ENV_SECRET`: `.env` / config `KEY=value` secret assignments with Shannon entropy & placeholder filtering
 - **Per-entity policy**: configure `mask` (e.g. `<TW_NATIONAL_ID>`) or `block` independently per entity, customize placeholders, tune confidence thresholds, define exact/regex allowlists, and control fail-closed (`onError: "block"`, default) vs fail-open behavior.
 - **Persistent local worker (no port, no per-call model reload)**: uses Claude Code's `$.process.open` (v2.1.336+) to keep a single Python Presidio process warm over stdin/stdout JSON lines (~4–11 ms warm short-text round-trip after ~0.67 s model load / ~1.19 s worker startup).
@@ -55,7 +55,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
         action == "block"                   action == "mask"
      (or error & fail-closed)              Replace spans with
      Drop prompt / deny result          <TW_NATIONAL_ID>, <API_KEY>
-     -> Claude never sees it            -> Claude sees masked text
+     -> result withheld from Claude     -> Claude sees masked text
 ```
 
 ## What Can & Cannot Be Intercepted
@@ -69,7 +69,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
 | `Read` (text files) | `tool.call` (`Read`) | Yes (`result.file.content`) | Yes (`{ deny }`) | Verified in `claude -p`; `excludePaths` supported |
 | `Read` (`.ipynb` notebooks) | `tool.call` (`Read`) | Yes (`cells[].source` & `outputs[].text`) | Yes (`{ deny }`) | Verified in `claude -p`; cell image outputs follow `binaryAction` |
 | `Read` (images / PDFs / `parts`) | `tool.call` (`Read`) | `parts` text: Yes; base64: No | Yes (`binaryAction: "block"`) | Scans extracted `pages[].text` on `parts`; cannot OCR base64 images/PDFs (`binaryAction` defaults to `"warn"`) |
-| `Bash` output | `tool.call` (`Bash`) | Yes (`stdout` & `stderr`) | Yes (`{ deny }`) | Command already executed before output inspection |
+| `Bash` output | `tool.call` (`Bash`) | Yes (`stdout` & `stderr`) | Yes (`{ deny }`) | Command already executed before output inspection; output of failed commands (non-zero exit) is scanned too and returned as a masked error |
 | `Grep` / `WebFetch` | `tool.call` (`Grep` / `WebFetch`) | Yes (`content` / `result`) | Yes (`{ deny }`) | Note: hooking `WebFetch` disables its background move |
 | MCP tool results | `tool.run` (`/^mcp__/`) | Yes (`content` blocks) | Yes (`{ deny }`) | Replaces text blocks Claude reads; binary images not OCR'd |
 | Subagent tool calls | `tool.call` / `tool.run` | Yes | Yes | Subagent tool calls fire `tool.call` / `tool.run` |
@@ -208,6 +208,8 @@ Place a `presidio-guard.json` file at your project root (or `.claude/presidio-gu
 }
 ```
 
+`allowlist.regexes` does not apply to `PRIVATE_KEY`; to let a specific key through, list its exact text under `allowlist.values`.
+
 ### Environment Variables
 
 - `PRESIDIO_GUARD_PYTHON`: override Python executable path (defaults to `<pluginRoot>/.venv/bin/python`)
@@ -217,13 +219,13 @@ Place a `presidio-guard.json` file at your project root (or `.claude/presidio-gu
 ## Running Tests & Benchmarks
 
 ```bash
-# 1. Python unit & persistent worker integration tests (53 tests)
+# 1. Python unit & persistent worker integration tests (78 tests)
 uv run pytest -v
 
 # 2. Validate Claude Code plugin manifest and static hook analysis
 claude plugin validate .
 
-# 3. Claude Code mod automated tests (19 tests, no network or LLM calls)
+# 3. Claude Code mod automated tests (24 tests, no network or LLM calls)
 claude plugin test .
 
 # 4. Detection accuracy & latency benchmark
@@ -240,7 +242,7 @@ uv run python scripts/benchmark.py
 | Warm short-text scan (IPC wall time) | median **2.48 ms** (min **1.69 ms**) |
 | Mod end-to-end round-trip (`claude -p`) | **4–11 ms** warm short prompts; **119–160 ms** first multi-line `Read`/`Bash`/`@file` scan in a fresh session (IPC overhead **1–4 ms**) |
 | Large CSV (14,795 chars, 1,000 findings) | **502.62 ms** Presidio (**504.4 ms** IPC wall) |
-| Synthetic corpus accuracy (18 sentences, 21 entities) | **19/21 (90.5%)**, **0 false positives** |
+| Synthetic corpus accuracy (18 sentences, 21 entities) | **19/21 (90.5%)**, **0 false positives on this 18-sentence corpus** (real-world false positives do occur; see Known Limitations) |
 
 ## Known Limitations
 
@@ -248,6 +250,16 @@ uv run python scripts/benchmark.py
 - **Chinese person names (`PERSON`)**: disabled by default because `zh_core_web_sm` has inconsistent recall on Chinese names and NER can over-mask code identifiers or library names. Enable `"PERSON": { "enabled": true }` if you want English/Chinese NER on prose documents.
 - **Images, PDFs, and screenshots**: text Presidio cannot inspect binary or base64 image/PDF payloads. Set `"binaryAction": "block"` if you want strict blocking on binary `Read` calls.
 - **Tool side effects & local transcripts**: `tool.call` inspects tool output *after* a command runs (e.g., `Bash` still executed on your machine; blocking only withholds the result from Claude). Blocked prompts or raw files on disk are not erased by this mod.
+- **Known false positives**: `ENV_SECRET` matches key names containing `PWD` or `TOKEN`, so `env` output such as `PWD=/Users/...`, `OLDPWD=...`, or `MAX_TOKENS=100000` gets masked. Add such values to the allowlist if they get in the way.
+- **Masked text can be written back to files**: Claude only sees placeholders like `<ENV_SECRET>`. If it then edits or rewrites that file, it may write the placeholder back and overwrite the real value. Review diffs on files that hold secrets, or keep those files out of Claude's reach with deny rules.
+- **Private key markers in source code**: any text containing a PEM private key header (for example a parser or test file with the string `BEGIN RSA PRIVATE KEY` wrapped in five dashes on each side) is treated as a key and the whole tool result is blocked, even when no real key follows. Use `excludePaths` for such files, or relax `entities.PRIVATE_KEY` for that project.
+- **Key-body prefixes in source code**: text that contains the leading base64 of a private key (for example a test file with a sample RSA key body starting with `MIIE`) is also treated as a key and blocked. Same workarounds as above.
+- **Key fragments with no recognizable marker**: lines from the middle of a key (no `BEGIN`/`END` line, not the first body line) and the ciphertext of an encrypted key whose `BEGIN` and `Proc-Type`/`DEK-Info` lines were cut off look like ordinary base64 and are not detected.
+- **Key tails with prefixed or indented lines**: a key tail (base64 lines plus the `END` line, no `BEGIN`) is only recognized when each line starts at column 0 with plain `\n` line breaks. Line-numbered or decorated output (`cat -n`, `grep -n`, `diff` `+` lines), YAML or other indentation, `>` quoting, JSON-escaped `\n`, trailing spaces, and bare `\r` line breaks hide the tail.
+- **Settings that weaken key detection**: besides an explicit `entities.PRIVATE_KEY.mode`, setting `scoreThreshold` (or `entities.PRIVATE_KEY.threshold`) to 0.9 or higher turns off key-body detection, because body-only matches score 0.9.
+- **Other key formats**: PGP private key blocks and PuTTY `.ppk` files are not detected, nor is encrypted ciphertext that keeps a `Proc-Type` line but has lost both its `BEGIN` and `END` lines.
+- **Large tool output is only partly scanned**: when a tool's output exceeds about 30 KB, Claude Code hands the hook only a preview of roughly the first 2 KB; the rest is not scanned (the full output is saved to a local tool-results file).
+- **Large output is slow**: about 2 s for 100 KB; around 500 KB takes about 10 s and exceeds the default 8 s `timeoutMs` (blocked by default, passed through unmasked with `onError: "allow"`); above 1 MB the scan fails with an error.
 - **Local telemetry / earlier hooks**: hooks in managed settings or OpenTelemetry spans captured before rewrite may observe original values.
 
 ## Project Structure

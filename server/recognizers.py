@@ -6,7 +6,8 @@ Supported custom entities:
 - TW_UBN: Taiwan Unified Business Number (統一編號) with MOF 2023 checksum & context check
 - PHONE_NUMBER: Taiwan mobile & landline formats (with build/version false-positive suppression)
 - API_KEY: Well-known API key / token prefixes & JWTs
-- PRIVATE_KEY: PEM private key blocks
+- PRIVATE_KEY: PEM private keys with a BEGIN line (whole or truncated), key tails ending in an
+  END line, and bare key bodies of RSA (PKCS#1/PKCS#8), EC SEC1 P-256, Ed25519 and OpenSSH keys
 - ENV_SECRET: .env / config KEY=value assignments with secret-like names and sufficient entropy
 """
 
@@ -322,17 +323,84 @@ class ApiKeyRecognizer(PatternRecognizer):
 
 
 class PrivateKeyRecognizer(PatternRecognizer):
-    """PEM-encoded private key blocks."""
+    """PEM-encoded private keys, including truncated blocks and bare key bodies."""
 
-    PEM_RE = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+    # Whole lines of base64 only: a match must stop at the first line of ordinary text so it
+    # never absorbs neighbouring content (an email that wins the overlap, or text that an
+    # allowlist regex happens to match).
+    _B64_LINES = r"(?:\r?\n[A-Za-z0-9+/=]+(?=\r?\n|\Z))*"
+    _END_LINE = r"-----END [A-Z0-9 ]*PRIVATE KEY-----"
+    # Header, optional encryption headers, base64 lines, optional END line. END is optional so
+    # truncated output (head -n, partial Read, grep -A) still counts as a key, and nothing but
+    # key material may sit between BEGIN and END.
+    PEM_RE = (
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+        r"(?:\r?\n(?:Proc-Type|DEK-Info|Comment):[^\r\n]*)*(?:\r?\n(?=\r?\n))?"
+        + _B64_LINES
+        + r"(?:\r?\n" + _END_LINE + r")?"
+    )
+    END_LINE_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
+    B64_LINE_RE = re.compile(r"[A-Za-z0-9+/=]+")
+    # Leading base64 of private-key DER/OpenSSH structures, for output where the header line
+    # was cut off (sed -n 2,5p). Taken from real openssl/ssh-keygen output; certificates
+    # (MIIxxxCCA...) do not share these prefixes. Each literal is split into two adjacent
+    # strings so this source file does not itself contain a contiguous key prefix.
+    # No left boundary: the prefixes are long enough that a chance hit is negligible, and a
+    # body glued to preceding text (a@b.comMII...) must still match.
+    KEY_BODY_RE = (
+        r"(?:"
+        r"b3BlbnNz" r"aC1rZXktdjE"
+        r"|MII[A-Za-z0-9+/]{3}IBAAK[BC]"
+        r"|MII[A-Za-z0-9+/]{3}IBADANBgkqhkiG9w0BAQEFAASC"
+        r"|MHcCAQ" r"EEI"
+        r"|MC4CAQAw" r"BQYDK2VwBCIEI"
+        r")[A-Za-z0-9+/=]*"
+        + _B64_LINES
+    )
 
     def __init__(self, supported_language: str = "zh") -> None:
         super().__init__(
             supported_entity="PRIVATE_KEY",
             supported_language=supported_language,
             name="PrivateKeyRecognizer",
-            patterns=[Pattern("pem_private_key", self.PEM_RE, 1.0)],
+            patterns=[
+                Pattern("pem_private_key", self.PEM_RE, 1.0),
+                Pattern("private_key_body", self.KEY_BODY_RE, 0.9),
+            ],
         )
+
+    def _tail_results(self, text: str) -> List[RecognizerResult]:
+        """The tail of a key (tail -n, or the part after interleaved text): base64 lines, then END.
+
+        Walked backwards from each END line instead of a regex, which would backtrack
+        quadratically over long runs of base64 lines that never reach an END.
+        """
+        found: List[RecognizerResult] = []
+        for m in self.END_LINE_RE.finditer(text):
+            if m.start() > 0 and text[m.start() - 1] != "\n":
+                continue
+            start = m.start()
+            while start > 0:
+                prev_end = start - 1
+                prev_start = text.rfind("\n", 0, prev_end) + 1
+                line = text[prev_start:prev_end].rstrip("\r")
+                if not line or not self.B64_LINE_RE.fullmatch(line):
+                    break
+                start = prev_start
+            if start < m.start():
+                found.append(RecognizerResult("PRIVATE_KEY", start, m.end(), 1.0))
+        return found
+
+    def analyze(self, text, entities, nlp_artifacts=None, regex_flags=None):
+        results = super().analyze(text, entities, nlp_artifacts, regex_flags)
+        results += self._tail_results(text)
+        # Keep one result per key: drop any span that sits inside another, larger one.
+        ordered = sorted(results, key=lambda r: (-(r.end - r.start), -r.score))
+        kept: List[RecognizerResult] = []
+        for r in ordered:
+            if not any(k.start <= r.start and r.end <= k.end for k in kept):
+                kept.append(r)
+        return sorted(kept, key=lambda r: r.start)
 
 
 class EnvSecretRecognizer(PatternRecognizer):

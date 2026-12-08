@@ -289,6 +289,75 @@ test('masks MCP tool output via tool.run content blocks', async ($, on) => {
   expect(res.content).toEqual([{ type: 'text', text: 'Customer ID: <TW_NATIONAL_ID>, Key: <API_KEY>' }])
 })
 
+test('masks errored Bash output (non-zero exit) instead of passing it through', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  on('tool.call', () => ({
+    isError: true,
+    result: 'Exit code 1\ntoken=sk-ant-FAKE',
+    text: 'Exit code 1\ntoken=sk-ant-FAKE',
+  }))
+
+  const res = await $.tool.call({ tool: 'Bash', command: 'cat .env; exit 1' })
+  expect(res.deny).toContain('token=<API_KEY>')
+  expect(res.deny).not.toContain('sk-ant-FAKE')
+})
+
+test('blocks errored Read and MCP results that contain a blocked entity', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  const pem = '-----BEGIN RSA ' + 'PRIVATE KEY-----\nFAKE' // split to avoid GitHub secret scanning
+  on('tool.call', () => ({ isError: true, result: pem, text: pem }))
+  on('tool.run', () => ({ isError: true, result: pem, text: pem }))
+
+  const readRes = await $.tool.call({ tool: 'Read', file_path: '/demo-project/id_rsa' })
+  expect(readRes.deny).toContain('PRIVATE_KEY')
+
+  const mcpRes = await $.tool.run({ tool: 'mcp__crm__lookup', customer: '1' } as never)
+  expect(mcpRes.deny).toContain('PRIVATE_KEY')
+})
+
+test('scans errored MCP results that carry only a result string (no text)', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  on('tool.run', () => ({ isError: true, result: 'lookup failed for key sk-ant-FAKE' }))
+
+  const res = await $.tool.run({ tool: 'mcp__crm__lookup', customer: '1' } as never)
+  expect(res.deny).toContain('<API_KEY>')
+  expect(res.deny).not.toContain('sk-ant-FAKE')
+})
+
+test('passes errored results through unchanged when nothing sensitive is found', async ($, on) => {
+  setupMockWorker(on, defaultResponder)
+  on('tool.call', () => ({ isError: true, result: 'Exit code 2\nno such file', text: 'Exit code 2\nno such file' }))
+
+  const res = await $.tool.call({ tool: 'Bash', command: 'ls missing' })
+  expect(res.deny).toBeUndefined()
+  expect(res.isError).toBe(true)
+  expect(res.text).toBe('Exit code 2\nno such file')
+})
+
+test(
+  'withholds the result instead of re-running the tool when the hook fails after next() (onError allow)',
+  { options: { onError: 'allow' } },
+  async ($, on) => {
+    setupMockWorker(on, defaultResponder)
+    let runs = 0
+    on('tool.call', () => {
+      runs += 1
+      return {
+        result: {
+          get stdout(): string {
+            throw new Error('boom')
+          },
+          stderr: '',
+        },
+      }
+    })
+
+    const res = await $.tool.call({ tool: 'Bash', command: 'touch side-effect' })
+    expect(runs).toBe(1)
+    expect(res.deny).toContain('Presidio scanner failed')
+  },
+)
+
 test('fails closed (blocks) by default when Presidio worker fails to start', async ($, on) => {
   setupMockWorker(on, defaultResponder, { failOpen: true })
   on('prompt.submit', ($, e) => ({ text: e.text }))

@@ -65,6 +65,39 @@ async function safeScan(
   }
 }
 
+// Errored tool results (e.g. Bash exiting non-zero) still carry stdout/stderr in `text`,
+// and the model reads that text, so it must be scanned like a successful result.
+// A hook cannot hand back a rewritten error record, so masked or blocked output goes out as a deny.
+async function guardErroredResult<T extends { isError?: boolean; text?: unknown; result?: unknown }>(
+  $: EngineInterface,
+  ran: T,
+  source: string,
+): Promise<T | { deny: string }> {
+  const text = typeof ran.text === 'string'
+    ? ran.text
+    : typeof ran.result === 'string'
+      ? ran.result
+      : ''
+  if (!text.trim()) return ran
+  const cfg = await getConfig($)
+  if (!cfg.enabled) return ran
+  const outcome = await safeScan($, text, source)
+  if (outcome.kind === 'error-block') return { deny: outcome.reason }
+  if (outcome.kind === 'error-allow') return ran
+  if (outcome.result.action === 'block') {
+    return { deny: formatBlockReason(source, outcome.result.blockedEntities) }
+  }
+  if (outcome.result.action === 'mask') return { deny: outcome.result.text }
+  return ran
+}
+
+// Result-checking hooks have already run the tool once next.called is true; calling next
+// again could execute the tool a second time, so the result is withheld instead.
+function toolCatchFallback(called: boolean, source: string, reason: string): { deny: string } | undefined {
+  if (!called && getEffectiveOnError() === 'allow') return undefined
+  return { deny: formatErrorBlockReason(source, reason) }
+}
+
 async function warmupInBackground($: EngineInterface, cwd: string): Promise<void> {
   cachedConfig = await loadConfig($, savedOptions, cwd)
   if (!cachedConfig.enabled) return
@@ -516,7 +549,8 @@ export function register(on: On, options?: PluginUserConfig): void {
   // 7. Read tool: mask or block text, notebook (.ipynb), and PDF parts text; handle binary per binaryAction
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
+    if (ran.deny !== undefined) return ran
+    if (ran.isError) return guardErroredResult($, ran, 'Read')
 
     const cfg = await getConfig($)
     const filePath = typeof (e as { file_path?: unknown }).file_path === 'string'
@@ -576,14 +610,14 @@ export function register(on: On, options?: PluginUserConfig): void {
     }
     return ran
   }).catch(($, e, next) => {
-    if (getEffectiveOnError() === 'allow') return next(e)
-    return { deny: formatErrorBlockReason('Read', next.error.kind) }
+    return toolCatchFallback(next.called, 'Read', next.error.kind) ?? next(e)
   })
 
   // 8. Bash tool: mask or block stdout and stderr
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
+    if (ran.deny !== undefined) return ran
+    if (ran.isError) return guardErroredResult($, ran, 'Bash')
 
     const resObj = ran.result as { stdout?: unknown; stderr?: unknown; [k: string]: unknown } | undefined
     if (!resObj || typeof resObj !== 'object') return ran
@@ -621,14 +655,14 @@ export function register(on: On, options?: PluginUserConfig): void {
       },
     }
   }).catch(($, e, next) => {
-    if (getEffectiveOnError() === 'allow') return next(e)
-    return { deny: formatErrorBlockReason('Bash', next.error.kind) }
+    return toolCatchFallback(next.called, 'Bash', next.error.kind) ?? next(e)
   })
 
   // 9. Grep tool: mask or block matched file content
   on('tool.call', { tool: 'Grep' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
+    if (ran.deny !== undefined) return ran
+    if (ran.isError) return guardErroredResult($, ran, 'Grep')
 
     const resObj = ran.result as { content?: unknown; [k: string]: unknown } | undefined
     if (!resObj || typeof resObj !== 'object' || typeof resObj.content !== 'string' || !resObj.content.trim()) {
@@ -646,14 +680,14 @@ export function register(on: On, options?: PluginUserConfig): void {
     }
     return ran
   }).catch(($, e, next) => {
-    if (getEffectiveOnError() === 'allow') return next(e)
-    return { deny: formatErrorBlockReason('Grep', next.error.kind) }
+    return toolCatchFallback(next.called, 'Grep', next.error.kind) ?? next(e)
   })
 
   // 10. WebFetch tool: mask or block fetched text
   on('tool.call', { tool: 'WebFetch' }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
+    if (ran.deny !== undefined) return ran
+    if (ran.isError) return guardErroredResult($, ran, 'WebFetch')
 
     const resObj = ran.result as { result?: unknown; [k: string]: unknown } | undefined
     if (!resObj || typeof resObj !== 'object' || typeof resObj.result !== 'string' || !resObj.result.trim()) {
@@ -671,14 +705,14 @@ export function register(on: On, options?: PluginUserConfig): void {
     }
     return ran
   }).catch(($, e, next) => {
-    if (getEffectiveOnError() === 'allow') return next(e)
-    return { deny: formatErrorBlockReason('WebFetch', next.error.kind) }
+    return toolCatchFallback(next.called, 'WebFetch', next.error.kind) ?? next(e)
   })
 
   // 11. MCP tools: tool.run supports replacing what Claude reads via `content` blocks
   on('tool.run', { tool: /^mcp__/ }, async ($, e, next) => {
     const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
+    if (ran.deny !== undefined) return ran
+    if (ran.isError) return guardErroredResult($, ran, `MCP ${String(e.tool)}`)
 
     const text = typeof ran.text === 'string'
       ? ran.text
@@ -702,7 +736,6 @@ export function register(on: On, options?: PluginUserConfig): void {
     }
     return ran
   }).catch(($, e, next) => {
-    if (getEffectiveOnError() === 'allow') return next(e)
-    return { deny: formatErrorBlockReason(`MCP ${String(e.tool)}`, next.error.kind) }
+    return toolCatchFallback(next.called, `MCP ${String(e.tool)}`, next.error.kind) ?? next(e)
   })
 }

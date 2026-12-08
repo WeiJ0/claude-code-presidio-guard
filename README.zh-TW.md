@@ -21,7 +21,7 @@
   - `TW_UBN`：台灣統一編號（8 碼），採用財政部 2023 年改制後的 `% 5` 檢查碼 + 上下文/CSV 欄位表頭檢查，避免與訂單編號、日期撞號
   - `PHONE_NUMBER`（台灣）：手機（`09xx-xxx-xxx`、`+886 9xx...`、`09xxxxxxxx`）與市話（`(02) 2345-6789`、`04-2345-6789`、`037-123-456`、`+886-2-...`），自動抑制 `build 0912345678`、單號等技術前綴誤判
   - `API_KEY`：Anthropic（`sk-ant-`）、OpenAI（`sk-`、`sk-proj-`）、AWS（`AKIA`/`ASIA`）、GitHub（`ghp_`/`github_pat_`）、GitLab（`glpat-`）、Stripe、Slack、Google（`AIza`）、HuggingFace、npm、PyPI、JWT
-  - `PRIVATE_KEY`：PEM 私鑰區塊（預設模式為 `block` 直接擋下）
+  - `PRIVATE_KEY`：PEM 私鑰。只要有 `BEGIN ... PRIVATE KEY` 那一行，不論完整或少了 `END` 行的截斷內容（`head`、只讀部分的 `Read`）都會擋下。只有金鑰本體、沒有 `BEGIN` 行時，偵測範圍是 RSA（PKCS#1／PKCS#8）、EC SEC1 P-256、Ed25519、OpenSSH；只有本體的 EC PKCS#8（Apple `.p8`、`openssl genpkey` 產生的 EC）、EC SEC1 P-384／P-521／secp256k1、DSA、Ed448、X25519、加密 PKCS#8 **偵測不到**。預設 `block` 擋下；會削弱偵測的設定見已知限制
   - `ENV_SECRET`：`.env` 或設定檔中 `KEY=value` 形式的密碼/權杖（以 Shannon 熵值與佔位符過濾降低誤判）
 - **彈性政策設定**：可分實體指定 `mask`（換成 `<TW_NATIONAL_ID>` 等標記）或 `block`、自訂取代標記、設定信心門檻、設定精確值與 regex allowlist（放行專案測試假號碼），以及設定 Presidio 異常時要擋下（預設 `onError: "block"`，fail-closed）或放行（`"allow"`）。
 - **常駐本機程序，不開 port、不重複載模型**：透過 Claude Code v2.1.336+ 的 `$.process.open` 維持單一 Python 常駐程序，走 stdin/stdout JSON lines。每次 session 暖機約 0.67 秒（含啟動程序 wall 約 1.19 秒），暖機後短文字掃描來回約 **4–11 ms**。
@@ -55,7 +55,7 @@
         action == "block"                   action == "mask"
      （或錯誤且設為 fail-closed）           將敏感片段替換為
      直接擋下 prompt / 扣留工具結果       <TW_NATIONAL_ID>、<API_KEY>
-     -> 模型完全看不到原值                -> 模型只收到遮蔽後內容
+     -> 原值不會送給模型                  -> 模型只收到遮蔽後內容
 ```
 
 ## 攔截與改寫能力對照
@@ -69,7 +69,7 @@
 | `Read`（文字檔） | `tool.call`（`Read`） | 可以（`result.file.content`） | 可以（`{ deny }`） | 已於 `claude -p` 實測通過；支援 `excludePaths` |
 | `Read`（`.ipynb` notebook） | `tool.call`（`Read`） | 可以（`cells[].source` 與 `outputs[].text`） | 可以（`{ deny }`） | 已於 `claude -p` 實測通過；儲存格圖片輸出依 `binaryAction` 處理 |
 | `Read`（圖片 / PDF / `parts`） | `tool.call`（`Read`） | `parts` 文字：可以；base64：無法 | 可以（`binaryAction: "block"`） | 會掃描 `parts` 頁面附帶的 `pages[].text`；純文字 Presidio 無法 OCR base64 圖片/PDF（預設 `"warn"`） |
-| `Bash` 輸出 | `tool.call`（`Bash`） | 可以（`stdout` 與 `stderr`） | 可以（`{ deny }`） | 指令已在本機執行完畢，遮蔽/擋下保護的是送給模型的輸出 |
+| `Bash` 輸出 | `tool.call`（`Bash`） | 可以（`stdout` 與 `stderr`） | 可以（`{ deny }`） | 指令已在本機執行完畢，遮蔽/擋下保護的是送給模型的輸出；指令失敗（非零結束）的輸出也會掃描，以遮蔽後的錯誤訊息回傳 |
 | `Grep` / `WebFetch` | `tool.call`（`Grep` / `WebFetch`） | 可以（`content` / `result`） | 可以（`{ deny }`） | 掛 `WebFetch` hook 會停用其自動轉背景功能 |
 | MCP 工具回傳 | `tool.run`（`/^mcp__/`） | 可以（`content` blocks） | 可以（`{ deny }`） | 以遮蔽後文字區塊取代模型看到的結果；不 OCR 圖片 |
 | 子代理工具呼叫 | `tool.call` / `tool.run` | 可以 | 可以 | 子代理的工具呼叫同樣會觸發 `tool.call` / `tool.run` |
@@ -208,6 +208,8 @@ claude -p "/presidio-status" --plugin-dir ~/presidio-guard
 }
 ```
 
+`allowlist.regexes` 不套用在 `PRIVATE_KEY`；要放行特定金鑰，請把完整內容寫進 `allowlist.values`。
+
 ### 環境變數
 
 - `PRESIDIO_GUARD_PYTHON`：指定 Python 執行檔路徑（預設 `<pluginRoot>/.venv/bin/python`）
@@ -217,13 +219,13 @@ claude -p "/presidio-status" --plugin-dir ~/presidio-guard
 ## 執行測試與效能基準
 
 ```bash
-# 1. Python 單元測試與常駐服務整合測試（53 項）
+# 1. Python 單元測試與常駐服務整合測試（78 項）
 uv run pytest -v
 
 # 2. 靜態檢查 plugin manifest 與 mod hooks
 claude plugin validate .
 
-# 3. Claude Code mod 自動化測試（19 項，不連網、不呼叫模型）
+# 3. Claude Code mod 自動化測試（24 項，不連網、不呼叫模型）
 claude plugin test .
 
 # 4. 偵測率與延遲基準測試
@@ -240,7 +242,7 @@ uv run python scripts/benchmark.py
 | 暖機後短文字掃描（IPC wall 時間） | 中位數 **2.48 ms**（最快 **1.69 ms**） |
 | Mod 端到端來回（`claude -p`） | 暖機短 prompt **4–11 ms**；新 session 首次多行 `Read`/`Bash`/`@file` **119–160 ms**（IPC 額外耗時 **1–4 ms**） |
 | 14,795 字大型 CSV（含 1,000 個敏感欄位） | **502.62 ms** Presidio（**504.4 ms** IPC wall） |
-| 18 句虛構測試語料（21 個預期實體） | 命中 **19/21（90.5%）**，**0 誤判** |
+| 18 句虛構測試語料（21 個預期實體） | 命中 **19/21（90.5%）**，**在這 18 句測試語料上 0 誤判**（實際使用仍會有誤判，見已知限制） |
 
 ## 已知限制
 
@@ -248,6 +250,16 @@ uv run python scripts/benchmark.py
 - **中文人名（`PERSON`）**：預設關閉，因為 `zh_core_web_sm` 對中文人名召回率不穩定，且在程式碼中容易誤將變數名或套件名標成人名。若處理純文字文件需要人名偵測，可在設定中開啟 `"PERSON": { "enabled": true }`。
 - **圖片、PDF 與截圖**：純文字版 Presidio 無法辨識 base64 圖片或 PDF 內文。如需嚴格阻擋圖片/PDF 讀取，請將 `binaryAction` 設為 `"block"`。
 - **工具副作用與本機檔案**：`Bash` 等工具在 `tool.call` 取得輸出前已經在本機執行完畢，本 mod 只保護「送給模型的內容」，不會撤銷指令副作用，也不會刪除本機檔案。
+- **已知誤判**：`ENV_SECRET` 會比對含 `PWD`、`TOKEN` 的變數名稱，所以 `env` 輸出裡的 `PWD=/Users/...`、`OLDPWD=...`、`MAX_TOKENS=100000` 會被遮蔽。造成困擾時可以加進 allowlist。
+- **遮蔽內容可能被寫回檔案**：模型只看得到 `<ENV_SECRET>` 這類佔位符，如果接著修改或重寫那個檔案，可能把佔位符寫回去、蓋掉真正的值。含密鑰的檔案請檢查 diff，或用拒絕規則讓 Claude 碰不到。
+- **原始碼裡的私鑰標頭字串**：只要內容含有 PEM 私鑰標頭（例如解析器或測試檔裡寫著前後各五個破折號的 `BEGIN RSA PRIVATE KEY` 字串），就會當成私鑰、整個工具結果被擋下，即使後面沒有真的金鑰。這類檔案可以設定 `excludePaths`，或在該專案放寬 `entities.PRIVATE_KEY`。
+- **原始碼裡的金鑰本體開頭字串**：內容含有私鑰本體開頭的 base64（例如測試檔裡以 `MIIE` 開頭的範例 RSA 金鑰本體）也會被當成私鑰擋下。處理方式同上。
+- **沒有可辨識特徵的金鑰片段**：金鑰中段的幾行（沒有 `BEGIN`／`END` 行，也不是本體第一行），以及加密私鑰被截掉 `BEGIN`、`Proc-Type`／`DEK-Info` 後只剩的密文，看起來和一般 base64 一樣，偵測不到。
+- **行首有前綴或縮排的金鑰尾段**：金鑰尾段（base64 行加 `END` 行、沒有 `BEGIN`）只有在每行都從行首開始、用一般 `\n` 換行時才認得出來。加了行號或標記的輸出（`cat -n`、`grep -n`、`diff` 的 `+` 行）、YAML 或其他縮排、`>` 引用、JSON 轉義的 `\n`、行尾空白、只有 `\r` 換行，都會讓尾段偵測失效。
+- **會削弱私鑰偵測的設定**：除了明確設定 `entities.PRIVATE_KEY.mode`，把 `scoreThreshold`（或 `entities.PRIVATE_KEY.threshold`）設到 0.9 以上，也會關掉金鑰本體偵測，因為只有本體時的分數是 0.9。
+- **其他金鑰格式**：PGP 私鑰區塊、PuTTY `.ppk` 檔不偵測；加密私鑰只剩 `Proc-Type` 行、`BEGIN` 和 `END` 行都不在時的密文也不偵測。
+- **大量工具輸出只掃描一部分**：工具輸出超過約 30 KB 時，Claude Code 只把前約 2 KB 的預覽交給 hook，後面的內容不會被掃描（完整輸出會存在本機的 tool-results 檔案）。
+- **大量輸出很慢**：約 100 KB 要 2 秒；約 500 KB 要 10 秒左右，會超過預設 8 秒的 `timeoutMs`（預設會擋下，設 `onError: "allow"` 時會原文放行）；超過 1 MB 會掃描失敗、回報錯誤。
 - **先於 mod 執行的紀錄**：企業 managed settings 的 hooks 或更早階段的 OpenTelemetry telemetry 仍可能看到改寫前的值。
 
 ## 授權

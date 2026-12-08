@@ -210,3 +210,54 @@ class TestSecrets:
         res = rec.analyze(env_text, entities=["ENV_SECRET"])
         matched = [env_text[r.start : r.end] for r in sorted(res, key=lambda x: x.start)]
         assert matched == ["Fake-Pa55w0rd-9911", "x9K2mP7qR4vT8wZ1"]
+
+
+class TestPrivateKeyTruncation:
+    BEGIN_RSA = "-----BEGIN RSA " + "PRIVATE KEY-----"  # split to avoid GitHub secret scanning
+
+    def test_header_without_end_covers_base64_lines_only(self) -> None:
+        rec = PrivateKeyRecognizer("en")
+        key = self.BEGIN_RSA + "\nMIIEowIBAAKCAQEA0FAKE\nAAAAB3NzaC1yc2EAAAADAQAB"
+        text = "before\n" + key + "\ncontact: test@example.com"
+        res = rec.analyze(text, entities=["PRIVATE_KEY"])
+        assert len(res) == 1
+        assert text[res[0].start : res[0].end] == key
+
+    def test_encrypted_pem_headers_are_included(self) -> None:
+        rec = PrivateKeyRecognizer("en")
+        key = (
+            self.BEGIN_RSA
+            + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0011223344556677\n\nMIIEowIBAAKCAQEA0FAKE"
+        )
+        res = rec.analyze(key + "\nnext line", entities=["PRIVATE_KEY"])
+        assert len(res) == 1
+        assert key[res[0].start : res[0].end] == key
+
+    def test_key_body_does_not_absorb_following_text(self) -> None:
+        rec = PrivateKeyRecognizer("en")
+        body = "MIIEowIBAAKCAQEA0FAKE\nAAAAB3NzaC1yc2EAAAADAQAB"
+        text = body + "\nowner a@b.com"
+        res = rec.analyze(text, entities=["PRIVATE_KEY"])
+        assert len(res) == 1
+        assert text[res[0].start : res[0].end] == body
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "MIIEogIBAAKCAQEA8W9CV5y96x1GsMQlbFnJ",  # PKCS#1 RSA 2048
+            "MIICXQIBAAKBgQDOE6VMM3LeFLhbFcpkBxp2",  # PKCS#1 RSA 1024
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw",  # PKCS#8 RSA
+            "MHcCAQEEIKdW+lMr7EBITkAXqI5x0sStafiB",  # SEC1 EC P-256
+            "MC4CAQAwBQYDK2VwBCIEILgVbDinfviSoUsM",  # PKCS#8 Ed25519
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE",  # OpenSSH
+        ],
+    )
+    def test_bare_key_body_detected(self, body: str) -> None:
+        rec = PrivateKeyRecognizer("en")
+        res = rec.analyze(body + "\nAAAA", entities=["PRIVATE_KEY"])
+        assert len(res) == 1
+
+    def test_certificate_body_not_detected(self) -> None:
+        rec = PrivateKeyRecognizer("en")
+        res = rec.analyze("MIIC2DCCAcCgAwIBAgIUaLGRl52vkuJncBl3", entities=["PRIVATE_KEY"])
+        assert res == []

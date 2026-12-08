@@ -91,7 +91,7 @@ A [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview) power
 ### Download from GitHub Releases (Recommended)
 
 1. **Prerequisites**: Claude Code `>= 2.1.336`, Python `>= 3.11`, and [`uv`](https://docs.astral.sh/uv/).
-2. Download **Source code (zip)** from the [latest GitHub Release](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest), extract it (for example, `claude-code-presidio-guard-0.1.2/`), and move/rename the folder to a fixed location such as `~/presidio-guard`:
+2. Download **Source code (zip)** from the [latest GitHub Release](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest), extract it (for example, `claude-code-presidio-guard-0.1.3/`), and move/rename the folder to a fixed location such as `~/presidio-guard`:
 
 ```bash
 mv claude-code-presidio-guard-* ~/presidio-guard

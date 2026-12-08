@@ -91,7 +91,7 @@
 ### 從 GitHub Releases 下載（推薦）
 
 1. **先決條件**：確認本機已安裝 Claude Code `2.1.336` 以上、Python `3.11` 以上與 [`uv`](https://docs.astral.sh/uv/)。
-2. 到 [GitHub Releases 最新版本頁面](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest)下載 **Source code (zip)**，解壓縮（例如 `claude-code-presidio-guard-0.1.2/`）後改名移到固定位置，例如 `~/presidio-guard`：
+2. 到 [GitHub Releases 最新版本頁面](https://github.com/WeiJ0/claude-code-presidio-guard/releases/latest)下載 **Source code (zip)**，解壓縮（例如 `claude-code-presidio-guard-0.1.3/`）後改名移到固定位置，例如 `~/presidio-guard`：
 
 ```bash
 mv claude-code-presidio-guard-* ~/presidio-guard
